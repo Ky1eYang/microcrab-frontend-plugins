@@ -1,5 +1,5 @@
 const std = @import("std");
-const j = @import("json.zig");
+const j = @import("shared").json.Scoped(true, 768 * 1024);
 const cfg = @import("config.zig");
 pub const Config = cfg.Config;
 pub const Provider = cfg.Provider;

@@ -4,7 +4,10 @@ const preview = @import("preview.zig");
 const scanner = @import("scanner.zig");
 const html = @import("ui_assets").html;
 const allocator = shared.abi.allocator;
-pub const cabi_realloc = shared.abi.cabi_realloc;
+
+comptime {
+    shared.abi.exportDefaultRealloc();
+}
 
 const id = "microcrab.prompt-redactor";
 const name = "Prompt Redactor";
@@ -22,9 +25,9 @@ comptime {
 const idle = "{\"schema_version\":1}";
 const redraw = "{\"schema_version\":1,\"rerender\":true}";
 
-var manifest_buf: [14]u32 = undefined;
-var string_buf: [2]u32 = undefined;
-var view_buf: [11]u32 = undefined;
+var manifest_buf: shared.abi.AbiManifest = undefined;
+var string_buf: shared.abi.AbiString = undefined;
+var view_buf: shared.abi.AbiViewOutput = undefined;
 var pending: preview.Pending = .{};
 // JSON can escape each input byte as six bytes. This buffer covers the HTML,
 // one projection, and framing; only the written part is returned to the host.
@@ -34,25 +37,20 @@ var view_len: usize = 0;
 // makes malformed JSON fail closed on quota rather than allocating a heap.
 var scratch: [80 * 1024]u8 = undefined;
 
-export fn manifest() [*]const u32 {
-    manifest_buf = .{
-        @intFromPtr(id.ptr),      id.len,                @intFromPtr(name.ptr), name.len,
-        @intFromPtr(version.ptr), version.len,           1,                     @intFromPtr(description.ptr),
-        description.len,          @intFromPtr(&targets), targets.len,           0,
-        0,                        0,
-    };
+export fn manifest() *const shared.abi.AbiManifest {
+    manifest_buf = shared.abi.manifestInit(id, name, version, description, &targets, &.{});
     return &manifest_buf;
 }
 
-export fn cabi_post_manifest(_: [*]const u32) void {}
+export fn cabi_post_manifest(_: *const shared.abi.AbiManifest) void {}
 
-fn stringResult(text: []const u8) [*]const u32 {
-    string_buf = .{ @intFromPtr(text.ptr), @intCast(text.len) };
+fn stringResult(text: []const u8) *const shared.abi.AbiString {
+    string_buf = shared.abi.str(text);
     return &string_buf;
 }
 
-fn viewOutput(mode: shared.types.RenderMode, text: []const u8) [*]const u32 {
-    view_buf = .{ 1, @intFromEnum(mode), @intFromPtr(text.ptr), @intCast(text.len), 0, 0, 0, 0, 0, 0, 0 };
+fn viewOutput(mode: shared.types.RenderMode, text: []const u8) *const shared.abi.AbiViewOutput {
+    view_buf = shared.abi.viewOutput(mode, text, null, null);
     return &view_buf;
 }
 
@@ -75,13 +73,13 @@ fn wipeFree(bytes: []u8) void {
     allocator.free(bytes);
 }
 
-export fn init(ctx: [*]u8, len: usize) [*]const u32 {
+export fn init(ctx: [*]u8, len: usize) *const shared.abi.AbiString {
     defer allocator.free(ctx[0..len]);
     pending.clear();
     return stringResult(idle);
 }
 
-export fn cabi_post_init(_: [*]const u32) void {}
+export fn cabi_post_init(_: *const shared.abi.AbiString) void {}
 
 fn encodeView(projection: ?preview.Projection) ![]const u8 {
     var stream = std.io.fixedBufferStream(&view_bytes);
@@ -97,7 +95,7 @@ fn encodeView(projection: ?preview.Projection) ![]const u8 {
     return stream.getWritten();
 }
 
-export fn @"render-view"(target: u32, vars: [*]u8, vars_len: usize, ctx: [*]u8, ctx_len: usize) [*]const u32 {
+export fn @"render-view"(target: u32, vars: [*]u8, vars_len: usize, ctx: [*]u8, ctx_len: usize) *const shared.abi.AbiViewOutput {
     defer allocator.free(vars[0..vars_len]);
     defer allocator.free(ctx[0..ctx_len]);
     const declared: preview.Target = switch (target) {
@@ -113,12 +111,12 @@ export fn @"render-view"(target: u32, vars: [*]u8, vars_len: usize, ctx: [*]u8, 
     return viewOutput(.webview_html, envelope);
 }
 
-export fn @"cabi_post_render-view"(_: [*]const u32) void {
+export fn @"cabi_post_render-view"(_: *const shared.abi.AbiViewOutput) void {
     std.crypto.utils.secureZero(u8, view_bytes[0..view_len]);
     view_len = 0;
 }
 
-export fn @"on-action"(action: [*]u8, action_len: usize, payload: [*]u8, payload_len: usize, vars: [*]u8, vars_len: usize, ctx: [*]u8, ctx_len: usize) [*]const u32 {
+export fn @"on-action"(action: [*]u8, action_len: usize, payload: [*]u8, payload_len: usize, vars: [*]u8, vars_len: usize, ctx: [*]u8, ctx_len: usize) *const shared.abi.AbiString {
     defer allocator.free(action[0..action_len]);
     defer wipeFree(payload[0..payload_len]);
     defer allocator.free(vars[0..vars_len]);
@@ -136,9 +134,9 @@ export fn @"on-action"(action: [*]u8, action_len: usize, payload: [*]u8, payload
     return stringResult(if (pending.prepare(context, request)) redraw else idle);
 }
 
-export fn @"cabi_post_on-action"(_: [*]const u32) void {}
+export fn @"cabi_post_on-action"(_: *const shared.abi.AbiString) void {}
 
-export fn @"on-phase"(phase: [*]u8, phase_len: usize, payload: [*]u8, payload_len: usize, vars: [*]u8, vars_len: usize, ctx: [*]u8, ctx_len: usize) [*]const u32 {
+export fn @"on-phase"(phase: [*]u8, phase_len: usize, payload: [*]u8, payload_len: usize, vars: [*]u8, vars_len: usize, ctx: [*]u8, ctx_len: usize) *const shared.abi.AbiString {
     defer allocator.free(phase[0..phase_len]);
     defer allocator.free(payload[0..payload_len]);
     defer allocator.free(vars[0..vars_len]);
@@ -147,4 +145,4 @@ export fn @"on-phase"(phase: [*]u8, phase_len: usize, payload: [*]u8, payload_le
     return stringResult(idle);
 }
 
-export fn @"cabi_post_on-phase"(_: [*]const u32) void {}
+export fn @"cabi_post_on-phase"(_: *const shared.abi.AbiString) void {}

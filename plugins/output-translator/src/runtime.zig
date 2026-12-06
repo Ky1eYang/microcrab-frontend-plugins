@@ -1,5 +1,5 @@
 const std = @import("std");
-const j = @import("json.zig");
+const j = @import("shared").json.Scoped(true, 768 * 1024);
 const c = @import("config.zig");
 const providers = @import("providers.zig");
 const language = @import("language.zig");
@@ -269,7 +269,42 @@ pub fn Runtime(comptime Host: type) type {
             }
             return null;
         }
+        fn containsIdentity(list: j.Value, parts: []const []const u8) bool {
+            if (list != .array) return true;
+            var hash = std.crypto.hash.sha2.Sha256.init(.{});
+            var buffer: [21]u8 = undefined;
+            for (parts) |part| {
+                hash.update(std.fmt.bufPrint(&buffer, "{d}:", .{part.len}) catch unreachable);
+                hash.update(part);
+            }
+            const digest = std.fmt.bytesToHex(hash.finalResult(), .lower);
+            for (list.array.items) |item| {
+                if (std.mem.eql(u8, j.text(item) orelse continue, &digest)) return true;
+            }
+            return false;
+        }
+        fn retainedSource(ctx: j.Value, e: *const Entry) bool {
+            const sources = j.get(ctx, "settled_blocks");
+            if (!std.mem.eql(u8, e.role, "assistant")) return containsIdentity(sources, &.{e.id});
+            if (e.blocked) return containsIdentity(sources, &.{e.id});
+            const digest = std.fmt.bytesToHex(e.signature, .lower);
+            return containsIdentity(sources, &.{ e.id, &digest, e.history });
+        }
+        fn ownedDecoration(ctx: j.Value, id: []const u8, assistant: bool) bool {
+            const owned = j.get(ctx, if (assistant) "owned_block_variants" else "owned_block_slots");
+            return containsIdentity(owned, &.{ id, "translation" });
+        }
+        fn retireSources(self: *Self, ctx: j.Value) void {
+            for (self.entries.items) |*e| {
+                if (e.status == .vacant or retainedSource(ctx, e)) continue;
+                // Host already retired this decoration. Outstanding task receipts
+                // remain fenced by their original entry revision and generation.
+                self.freeEntry(e.*);
+                e.* = .{ .status = .vacant, .fresh = false };
+            }
+        }
         pub fn pump(self: *Self, a: A, ctx: j.Value) !void {
+            self.retireSources(ctx);
             if (self.session.len == 0 or self.staged_config != null) return;
             if (self.resource_request != null and (self.config.provider == .siliconflow or self.config.provider == .custom)) return;
             for (self.entries.items, 0..) |*e, index| {
@@ -414,6 +449,7 @@ pub fn Runtime(comptime Host: type) type {
         }
         pub fn phase(self: *Self, a: A, name: []const u8, payload: j.Value, ctx: j.Value) !void {
             try self.context(ctx);
+            self.retireSources(ctx);
             if (std.mem.eql(u8, name, "history-reset")) {
                 self.generation += 1;
                 // Host aborts and suppresses receipts from retired Session/history scopes.
@@ -805,7 +841,7 @@ pub fn Runtime(comptime Host: type) type {
             var slots = j.array(a);
             var deferred = j.array(a);
             if (publish) for (self.entries.items) |*e| {
-                if (e.status == .vacant) continue;
+                if (e.status == .vacant or !retainedSource(ctx, e)) continue;
                 if (std.mem.eql(u8, e.role, "assistant")) {
                     // Truncated or empty source has no certified replacement authority.
                     if (e.blocked) continue;
@@ -832,6 +868,7 @@ pub fn Runtime(comptime Host: type) type {
                 var removals = j.array(a);
                 var slot_removals = j.array(a);
                 for (self.removed[0..self.removed_count]) |*removal| {
+                    if (!ownedDecoration(ctx, removal.id[0..removal.len], removal.assistant)) continue;
                     var item = j.object(a);
                     try j.set(&item, "block_id", j.string(removal.id[0..removal.len]));
                     try j.set(&item, if (removal.assistant) "variant_id" else "slot_id", j.string("translation"));

@@ -1,16 +1,24 @@
 const std = @import("std");
-pub const Value = std.json.Value;
+const shared = @import("shared");
+const base = shared.json.Scoped(false, 16 * 1024 * 1024);
+
+pub const Value = base.Value;
 pub const Allocator = std.mem.Allocator;
 pub const max_bytes = 16 * 1024 * 1024;
-const Unique = @import("shared").json.UniqueValue(false);
+pub const parse = base.parse;
+pub const stringify = base.stringify;
+pub const object = base.object;
+pub const array = base.array;
+pub const set = base.set;
+pub const string = base.string;
+pub const get = base.get;
+pub const text = base.text;
+pub const is = base.is;
+pub const truth = base.truth;
+pub const uint = base.uint;
+pub const number = base.number;
+
 /// Returned trees are owned by the caller allocator (normally an operation arena).
-pub fn parse(a: Allocator, source: []const u8) !Value {
-    if (source.len > max_bytes) return error.JsonByteBudgetExceeded;
-    return (try std.json.parseFromSliceLeaky(Unique, a, source, .{ .allocate = .alloc_always, .max_value_len = max_bytes })).value;
-}
-pub fn stringify(a: Allocator, value: Value) ![]u8 {
-    return std.json.stringifyAlloc(a, value, .{});
-}
 pub fn clone(a: Allocator, value: Value) !Value {
     return switch (value) {
         .string => |s| .{ .string = try a.dupe(u8, s) },
@@ -27,45 +35,6 @@ pub fn clone(a: Allocator, value: Value) !Value {
             break :blk out;
         },
         else => value,
-    };
-}
-pub fn object(a: Allocator) Value {
-    return .{ .object = std.json.ObjectMap.init(a) };
-}
-pub fn array(a: Allocator) Value {
-    return .{ .array = std.json.Array.init(a) };
-}
-pub fn set(v: *Value, key: []const u8, value: Value) !void {
-    try v.object.put(key, value);
-}
-pub fn string(s: []const u8) Value {
-    return .{ .string = s };
-}
-pub fn get(v: Value, key: []const u8) Value {
-    return if (v == .object) v.object.get(key) orelse .null else .null;
-}
-pub fn text(v: Value) ?[]const u8 {
-    return if (v == .string) v.string else null;
-}
-pub fn is(v: Value, s: []const u8) bool {
-    return if (text(v)) |t| std.mem.eql(u8, t, s) else false;
-}
-pub fn truth(v: Value) bool {
-    return v == .bool and v.bool;
-}
-pub fn uint(v: Value) ?u64 {
-    return switch (v) {
-        .integer => |n| if (n >= 0) @intCast(n) else null,
-        .number_string => |n| std.fmt.parseInt(u64, n, 10) catch null,
-        else => null,
-    };
-}
-pub fn number(v: Value) ?f64 {
-    return switch (v) {
-        .integer => |n| @floatFromInt(n),
-        .float => |n| n,
-        .number_string => |n| std.fmt.parseFloat(f64, n) catch null,
-        else => null,
     };
 }
 fn less(_: void, a: []const u8, b: []const u8) bool {

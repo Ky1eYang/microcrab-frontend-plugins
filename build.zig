@@ -57,6 +57,16 @@ pub fn build(b: *std.Build) void {
     const installer_test = b.step("installer-test", "Run native aggregate installer tests");
     installer_test.dependOn(&installer.step);
     installer_test.dependOn(&b.addRunArtifact(installer_tests).step);
+    const shared_test = b.step("shared-test", "Run shared ABI, allocator, and JSON helper tests");
+    for ([_][]const u8{ "shared/src/memory.zig", "shared/src/json.zig", "shared/src/abi.zig" }) |src_path| {
+        const t = b.addTest(.{
+            .root_source_file = b.path(src_path),
+            .target = b.host,
+            .optimize = .Debug,
+        });
+        shared_test.dependOn(&b.addRunArtifact(t).step);
+    }
+    tests.dependOn(shared_test);
     tests.dependOn(installer_test);
 
     helpers.addFrontendInstall(b, installer, "install-frontend", selected, install_directory);

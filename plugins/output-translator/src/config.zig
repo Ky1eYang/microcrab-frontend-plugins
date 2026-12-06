@@ -1,5 +1,5 @@
 const std = @import("std");
-const j = @import("json.zig");
+const j = @import("shared").json.Scoped(true, 768 * 1024);
 pub const DisplayMode = enum { @"inline", after };
 pub const Provider = enum { google, mymemory, siliconflow, custom };
 pub const Config = struct {

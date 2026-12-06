@@ -1,5 +1,5 @@
 const std = @import("std");
-const j = @import("json.zig");
+const j = @import("shared").json.Scoped(true, 768 * 1024);
 const p = @import("providers.zig");
 const c = @import("config.zig");
 const Result = @import("shared").host.ResultU32;
@@ -67,6 +67,41 @@ fn complete(a: std.mem.Allocator, id: u32, body: []const u8) !j.Value {
     try j.set(&out, "value", v);
     return out;
 }
+test "host retention eviction retires a published source and fences its pending receipt" {
+    Mock.next = 0;
+    Mock.http = 0;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var e = try Engine.init(std.testing.allocator);
+    defer e.deinit();
+    var ctx = try context(a);
+    try e.initialize(a, ctx);
+    e.config.auto_translate = true;
+    // SHA-256 of the host's length-prefixed tuple ["b1", SHA-256("hello"), "r"].
+    var identity: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash("2:b164:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b98241:r", &identity, .{});
+    const digest = std.fmt.bytesToHex(identity, .lower);
+    var retained = j.array(a);
+    try retained.array.append(j.string(&digest));
+    try j.set(&ctx, "settled_blocks", retained);
+    try e.phase(a, "settled-blocks", try block(a, 1, "text", "assistant"), ctx);
+    const before = try e.result(a, ctx, "", true);
+    try std.testing.expectEqual(@as(usize, 1), j.get(before, "block_variants").array.items.len);
+    e.published();
+    const task = e.tasks[0].?;
+    try j.set(&ctx, "settled_blocks", j.array(a));
+    try j.set(&ctx, "owned_block_variants", j.array(a));
+    try e.phase(a, "settled-blocks", try j.parse(a, "{\"blocks\":[]}"), ctx);
+    try std.testing.expect(e.tasks[0] != null);
+    try e.phase(a, "event-result", try complete(a, task.id, "[[[\"late translation\"]]]"), ctx);
+    const after = try e.result(a, ctx, "", true);
+    try std.testing.expectEqual(@as(usize, 0), j.get(after, "block_variants").array.items.len);
+    try std.testing.expect(j.get(after, "remove_block_variants") == .null);
+    try std.testing.expect(e.tasks[0] == null);
+    try std.testing.expectEqual(@as(usize, 1), Mock.http);
+}
+
 test "provider encoded URLs and strict bounded parsers" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -369,9 +404,6 @@ test "LRU reclaims terminal content at aggregate retained budget" {
     try std.testing.expect(bytes <= Engine.retained_limit);
     try std.testing.expect(latest);
     try std.testing.expect(e.entries.items.len <= 128);
-}
-test {
-    _ = @import("budget.zig");
 }
 
 fn textBlock(a: std.mem.Allocator, id: usize, text: []const u8) !j.Value {
