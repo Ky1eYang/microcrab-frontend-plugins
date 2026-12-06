@@ -61,7 +61,9 @@
     $("provider").textContent = ({ google: "Google GTX", mymemory: "MyMemory", siliconflow: "SiliconFlow AI", custom: t("custom") })[state.provider] || String(state.provider || "");
     $("languages").textContent = state.source && state.target ? state.source + " → " + state.target : "";
     $("duration").textContent = state.status === "completed" && Number.isFinite(state.duration_ms) && state.duration_ms >= 0 ? t("total") + " " + Math.round(state.duration_ms) + " ms" : "";
-    $("status").textContent = t(["pending", "completed", "error", "cancelled", "skipped"].includes(state.status) ? state.status : "pending");
+    const resolvedStatus = ["pending", "completed", "error", "cancelled", "skipped"].includes(state.status) ? state.status : "pending";
+    $("status").textContent = t(resolvedStatus);
+    if ($("status").dataset) $("status").dataset.loading = resolvedStatus === "pending" ? "true" : "false";
     $("skeleton").hidden = state.status !== "pending";
     $("error").textContent = state.error || ""; $("error").hidden = !state.error;
     $("markdown").hidden = state.status !== "completed";

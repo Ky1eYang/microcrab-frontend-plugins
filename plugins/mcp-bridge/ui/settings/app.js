@@ -22,6 +22,12 @@
     if (className) element.className = className;
     return element;
   }
+  function spinner(testid) {
+    const el = node("span", undefined, "du-spinner-ring");
+    el.setAttribute("aria-hidden", "true");
+    el.dataset.testid = testid;
+    return el;
+  }
   function action(name, payload) {
     try { api.action(name, payload); }
     catch { $("settings-error").textContent = t("unavailable"); $("settings-error").hidden = false; }
@@ -58,7 +64,10 @@
     document.documentElement.lang = language();
     document.querySelectorAll("[data-i18n]").forEach((element) => { element.textContent = t(element.dataset.i18n); });
     $("editor-title").textContent = t(editing ? "editTitle" : "add");
-    $("settings-status").textContent = state.busy ? t("busy") : (state.status || "");
+    const main = document.querySelector("main");
+    if (main) main.setAttribute("aria-busy", String(Boolean(state.busy)));
+    if (state.busy) $("settings-status").replaceChildren(spinner("busy-spinner"), node("span", t("busy")));
+    else $("settings-status").textContent = state.status || "";
     $("settings-error").textContent = state.error || "";
     $("settings-error").hidden = !state.error;
     $("configured-count").textContent = t("count", state.configured_count ?? state.servers.length);
@@ -80,7 +89,14 @@
       if (!health) healthLine.textContent = t("unchecked");
       else {
         const statusKey = { pending: "checking", checking: "checking", online: "online", connected: "online", completed: "online", success: "online", healthy: "online", ok: "online", failed: "offline", offline: "offline", error: "offline", unreachable: "offline" }[health.status];
-        healthLine.textContent = (statusKey ? t(statusKey) : String(health.status || "")) + (Number.isFinite(health.tool_count) ? " · " + t("tools", health.tool_count) : "");
+        const summary = (statusKey ? t(statusKey) : String(health.status || "")) + (Number.isFinite(health.tool_count) ? " · " + t("tools", health.tool_count) : "");
+        if (statusKey === "checking") {
+          healthLine.classList.add("checking");
+          healthLine.setAttribute("aria-busy", "true");
+          healthLine.append(spinner("health-spinner"), node("span", summary));
+        } else {
+          healthLine.textContent = summary;
+        }
         if (Number.isFinite(health.checked_at_ms)) healthLine.append(node("span", " · " + t("checked", new Date(health.checked_at_ms).toLocaleString(language()))));
       }
       row.append(healthLine);

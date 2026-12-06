@@ -258,6 +258,7 @@
     preview = "";
     previewRevision++;
     setText($("preview-status"), "");
+    $("preview-status").dataset.loading = "false";
     setText($("copy-status"), "");
   }
 
@@ -309,6 +310,7 @@
       $("refresh-connections").setAttribute("aria-disabled", String(!canEdit));
       $("add-connection").disabled = !canEdit;
       setText($("connection-status"), connectionWait ? t.connectionPending : connectionUncertain ? t.connectionFailed : connectionFeedback);
+      $("connection-status").dataset.loading = String(Boolean(connectionWait));
     }
     setText($("session"), scope?.session || "—");
     const available = supportsConnections && Boolean(target) && !connectionWait && !connectionUncertain;
@@ -414,12 +416,18 @@
     clearPreview();
     inspectedRequest = inspectedResponse = null;
     if (sending) receipt = { status: "submitting", id: ticket.id, operation: ticket.operation };
-    else setText($("preview-status"), t.previewing);
+    else {
+      setText($("preview-status"), t.previewing);
+      $("preview-status").dataset.loading = "true";
+    }
     const lost = () => {
       if (awaiting !== ticket) return;
       clearWait();
       if (sending) readReceipt({ status: "outcome_unknown" }, ticket);
-      else setText($("preview-status"), t.previewFailed);
+      else {
+        setText($("preview-status"), t.previewFailed);
+        $("preview-status").dataset.loading = "false";
+      }
       render();
     };
     timer = setTimeout(lost, sending ? sendWait : previewWait);

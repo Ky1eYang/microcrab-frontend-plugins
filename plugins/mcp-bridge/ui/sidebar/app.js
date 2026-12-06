@@ -21,6 +21,12 @@
     if (className) element.className = className;
     return element;
   }
+  function spinner(testid) {
+    const el = node("span", undefined, "du-spinner-ring");
+    el.setAttribute("aria-hidden", "true");
+    el.dataset.testid = testid;
+    return el;
+  }
   function action(name, payload) {
     try { api.action(name, payload); }
     catch { $("sidebar-error").textContent = t("unavailable"); $("sidebar-error").hidden = false; }
@@ -48,8 +54,14 @@
       const id = node("span", service.id, "service-id");
       id.title = service.id;
       const status = serviceStatusLabels.has(service.status) ? service.status : "unavailable";
-      const label = node("span", t(serviceStatusLabels.get(status)), `service-status ${status}`);
+      const label = node("span", undefined, `service-status ${status}`);
       label.dataset.testid = "enabled-service-status";
+      if (status === "checking") {
+        label.setAttribute("aria-busy", "true");
+        label.append(spinner("service-spinner"), node("span", t(serviceStatusLabels.get(status))));
+      } else {
+        label.textContent = t(serviceStatusLabels.get(status));
+      }
       row.append(id, label);
       const parts = [];
       if (Number.isFinite(service.tool_count)) parts.push(t("tools", new Intl.NumberFormat(language()).format(service.tool_count)));
@@ -102,7 +114,10 @@
       summary.append(node("span", record.tool, "tool"));
       const meta = node("span", undefined, "record-meta");
       const status = ["pending", "completed", "failed", "cancelled"].includes(record.status) ? record.status : "";
-      meta.append(node("span", record.server), node("span", status ? t(status) : record.status, "badge " + status));
+      const statusBadge = node("span", undefined, "badge " + status);
+      if (status === "pending") statusBadge.append(spinner("call-spinner"), node("span", t("pending")));
+      else statusBadge.textContent = status ? t(status) : record.status;
+      meta.append(node("span", record.server), statusBadge);
       if (record.outcome_unknown) meta.append(node("span", t("unknown"), "badge unknown"));
       if (Number.isFinite(record.duration_ms)) meta.append(node("span", t("duration", Math.round(record.duration_ms))));
       if (Number.isFinite(record.start_time_ms)) {
@@ -129,8 +144,12 @@
         controls.append(button(t("close"), "close-history", () => action("close-history", {})));
         panel.append(controls);
         if (record.outcome_unknown) panel.append(node("p", t("unknownNotice"), "notice unknown"));
-        if (!detail) panel.append(node("p", t("loading"), "hint"));
-        else {
+        if (!detail) {
+          const loadingLine = node("p", undefined, "hint loading-row");
+          loadingLine.setAttribute("aria-busy", "true");
+          loadingLine.append(spinner("detail-spinner"), node("span", t("loading")));
+          panel.append(loadingLine);
+        } else {
           const bytes = new TextEncoder().encode(detail.source).length;
           panel.append(node("p", t("chunk", detail.offset, detail.offset + bytes, detail.total_bytes), "chunk-marker"), node("p", t("selectHint"), "hint"));
           const source = node("pre", detail.source);

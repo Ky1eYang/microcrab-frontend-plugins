@@ -21,6 +21,7 @@
     $("engine-fields").hidden = !paid; $("key-link").hidden = provider !== "siliconflow";
     $("readiness").textContent = t(!paid || saved?.enabled && !saved.requires_reenable ? "ready" : "missing");
     $("draft-status").textContent = operation ? t(state.save?.operation_id === operation && state.save.status === "unknown" ? "unknown" : "pending") : dirty.size ? t("draft") : "";
+    if ($("draft-status").dataset) $("draft-status").dataset.loading = operation && !(state.save?.operation_id === operation && state.save.status === "unknown") ? "true" : "false";
     $("host-status").textContent = state.status || ""; $("host-status").hidden = !state.status;
     document.querySelectorAll("[data-field],#api-key,#clear-key,#save,#reset").forEach((el) => { el.disabled = locked() || !paid && ["endpoint", "model", "temperature", "prompt", "api-key", "clear-key"].includes(el.id); });
     $("api-key").disabled = locked() || !paid || $("clear-key").checked;
@@ -28,6 +29,7 @@
     const testStatus = state.test?.status;
     const testLabels = language() === "en" ? { pending: "Testing saved configuration…", completed: "Connection test completed", error: "Connection test failed" } : { pending: "正在测试已保存配置…", completed: "连接测试完成", error: "连接测试失败" };
     $("test-status").textContent = (testLabels[testStatus] || "") + (testStatus === "completed" && Number.isFinite(state.test.duration_ms) && state.test.duration_ms >= 0 ? " · " + Math.round(state.test.duration_ms) + " ms" : "");
+    if ($("test-status").dataset) $("test-status").dataset.loading = testStatus === "pending" ? "true" : "false";
   }
   document.querySelectorAll("[data-field]").forEach((el) => el.addEventListener("input", () => { dirty.add(el.dataset.field); if (el.id === "provider") { $("api-key").value = ""; $("clear-key").checked = false; dirty.delete("credential"); } error(""); render(); }));
   $("api-key").addEventListener("input", () => { dirty.add("credential"); render(); });

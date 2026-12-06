@@ -2,8 +2,13 @@
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark; }
 
-body {
+html, body {
   margin: 0;
+  scrollbar-width: thin;
+  scrollbar-color: var(--microcrab-border-strong) transparent;
+}
+
+body {
   background: var(--microcrab-bg);
   color: var(--microcrab-text);
   font: 14px/1.5 var(--microcrab-font-sans);
@@ -24,15 +29,15 @@ textarea, pre {
   inline-size: 100%;
   margin: 0;
   border: 1px solid var(--microcrab-control-border);
-  border-radius: 8px;
-  background: var(--microcrab-bg-subtle);
+  border-radius: 1px;
+  background: var(--microcrab-surface);
   color: inherit;
   padding: 10px 12px;
   font: 13px/1.55 var(--microcrab-font-mono);
 }
 
 textarea { resize: vertical; }
-pre { white-space: pre-wrap; overflow-wrap: anywhere; max-block-size: 25rem; overflow: auto; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; max-block-size: 25rem; overflow: auto; border-color: var(--microcrab-border); background: var(--microcrab-bg-subtle); }
 .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-block-start: 8px; }
 
 button {
@@ -40,20 +45,40 @@ button {
   max-inline-size: 100%;
   padding: 6px 10px;
   border: 1px solid var(--microcrab-control-border);
-  border-radius: 8px;
-  background: var(--microcrab-surface);
+  border-radius: 1px;
+  background: var(--microcrab-bg-subtle);
   color: inherit;
   font: inherit;
   cursor: pointer;
   touch-action: manipulation;
 }
 
-button:not(:disabled):hover { background: var(--microcrab-bg-muted); }
-#scan:not(:disabled) { background: var(--microcrab-ink); color: var(--microcrab-ink-contrast); }
+button:not(:disabled):hover { background: var(--microcrab-bg-muted); border-color: var(--microcrab-border-strong); }
+#scan:not(:disabled) { background: var(--microcrab-ink); color: var(--microcrab-ink-contrast); border-color: var(--microcrab-ink); }
 #scan:not(:disabled):hover { opacity: .86; }
 button:disabled { opacity: .55; cursor: default; }
 :is(button, textarea, pre):focus-visible { outline: 2px solid var(--microcrab-focus); outline-offset: 2px; }
 #status { margin-block: 12px 0; color: var(--microcrab-text-muted); overflow-wrap: anywhere; }
 #status:empty { margin: 0; }
+#status[data-loading="true"]::before {
+  content: "";
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  margin-inline-end: 6px;
+  border-radius: 50%;
+  border: 1.5px solid var(--microcrab-border-strong);
+  border-top-color: var(--microcrab-text);
+  animation: du-spin 700ms linear infinite;
+  vertical-align: -2px;
+}
+@keyframes du-spin { to { transform: rotate(360deg); } }
 #result { margin-block-start: 16px; padding-block-start: 12px; border-block-start: 1px solid var(--microcrab-border); }
 #copy { margin-block-start: 8px; }
+@media (forced-colors: active) {
+  :is(button, textarea, pre):focus-visible { outline-color: Highlight; }
+  button, textarea, pre { border-color: ButtonText; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #status[data-loading="true"]::before { animation: none; border-style: dashed; }
+}

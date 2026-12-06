@@ -2,6 +2,8 @@
   color: var(--microcrab-text);
   background: var(--microcrab-bg);
   font: 14px/1.5 var(--microcrab-font-sans, system-ui, sans-serif);
+  scrollbar-width: thin;
+  scrollbar-color: var(--microcrab-border-strong) transparent;
 }
 * { box-sizing: border-box; }
 body, h1, h2, p, dl, dd { margin: 0; }
@@ -49,7 +51,7 @@ input, textarea, button {
   color: inherit;
   background: var(--microcrab-bg-subtle);
   border: 1px solid var(--microcrab-control-border, var(--microcrab-border));
-  border-radius: .35rem;
+  border-radius: 1px;
   padding: .5rem .65rem;
 }
 input, textarea { inline-size: 100%; }
@@ -89,7 +91,7 @@ select {
   color: inherit;
   background: var(--microcrab-bg-subtle);
   border: 1px solid var(--microcrab-control-border, var(--microcrab-border));
-  border-radius: .35rem;
+  border-radius: 1px;
   padding: .5rem .65rem;
 }
 .endpoint, pre { font-family: var(--microcrab-font-mono, monospace); }
@@ -102,6 +104,31 @@ pre {
   overflow-wrap: anywhere;
   padding-inline-start: .7rem;
   border-inline-start: 1px solid var(--microcrab-border);
+}
+.receipt-status[data-kind="pending"] .result-label::before,
+.receipt-status[data-kind="submitting"] .result-label::before,
+#connection-status[data-loading="true"]::before,
+#preview-status[data-loading="true"]::before {
+  content: "";
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  margin-inline-end: 6px;
+  border-radius: 50%;
+  border: 1.5px solid var(--microcrab-border-strong);
+  border-top-color: var(--microcrab-text);
+  animation: du-spin 700ms linear infinite;
+  vertical-align: -1px;
+}
+@keyframes du-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .receipt-status[data-kind="pending"] .result-label::before,
+  .receipt-status[data-kind="submitting"] .result-label::before,
+  #connection-status[data-loading="true"]::before,
+  #preview-status[data-loading="true"]::before {
+    animation: none;
+    border-style: dashed;
+  }
 }
 @media (forced-colors: active) {
   :focus-visible, [aria-invalid="true"]:focus { outline: 2px solid Highlight; }
