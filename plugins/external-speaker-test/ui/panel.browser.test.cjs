@@ -1,5 +1,5 @@
-// Run from the plugin repository root with its sibling Frontend dependencies available:
-// NODE_PATH=../microcrab-frontend/frontend/node_modules CHROME_BIN="$(command -v google-chrome)" \
+// Run from the plugin repository root with its sibling web dependencies available:
+// NODE_PATH=../microcrab-apps/microcrab-web/frontend/node_modules CHROME_BIN="$(command -v google-chrome)" \
 //   node --test plugins/external-speaker-test/ui/panel.browser.test.cjs
 const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");

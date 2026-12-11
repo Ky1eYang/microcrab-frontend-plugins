@@ -89,16 +89,16 @@ external-speaker-test-test` or the package's `zig build test`.
 From the plugin repository root, run an explicit staging target. Relative `-Dinstall-dir` paths are resolved from that root.
 
 ```powershell
-zig build install-output-translator -Dinstall-dir=../microcrab-frontend/frontend/public/plugins
+zig build install-output-translator -Dinstall-dir=../microcrab-apps/microcrab-web/frontend/public/plugins
 ```
 
-Use `install-frontend` for all selected plugins or `install-<slug>` for one. Without `-Dinstall-dir`, both targets stage to `../microcrab-frontend/frontend/public/plugins` and `../public/plugins`. The installer writes content-addressed components and atomically updates each destination's `current.json`.
+Use `install-frontend` for all selected plugins or `install-<slug>` for one. Without `-Dinstall-dir`, both targets stage to `../microcrab-apps/microcrab-web/frontend/public/plugins` and `../public/plugins`. The installer writes content-addressed components and atomically updates each destination's `current.json`.
 
 If using the MicroCrab superproject, run these commands from its root. The second command stages to the specified directory, relative to the caller's working directory.
 
 ```powershell
 cargo xtask wasm zig-plugins -p output-translator
-cargo xtask wasm zig-plugins -p output-translator --install-dir microcrab-frontend/frontend/public/plugins
+cargo xtask wasm zig-plugins -p output-translator --install-dir microcrab-apps/microcrab-web/frontend/public/plugins
 ```
 
 ## Reference
