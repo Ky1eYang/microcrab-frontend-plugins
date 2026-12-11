@@ -25,6 +25,7 @@
     preview.textContent = "";
     panel.hidden = true;
     copy.disabled = true;
+    if (status.dataset) status.dataset.loading = "false";
   }
 
   function syncScan() {
@@ -90,6 +91,7 @@
     const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
     waiting = id;
     status.textContent = "Scanning…";
+    if (status.dataset) status.dataset.loading = "true";
     timer = window.setTimeout(() => {
       clearPreview();
       status.textContent = "Scan result unavailable. Nothing was copied.";

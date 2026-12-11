@@ -406,7 +406,7 @@ test "runtime initialization handshake describe pinned call and schema failure w
     try std.testing.expectEqual(@as(usize, 0), pendingCount(&engine));
     try std.testing.expectEqual(@as(usize, 0), engine.budget.used);
     const bad_ctx = try context(a, "bad");
-    try j.set(&request, "arguments", try j.parse(a, "{\"x\":\"wrong\"}"));
+    try j.set(&request, "arguments", j.string("wrong"));
     _ = try engine.start(a, request, bad_ctx);
     try toCatalog(&engine, a, bad_ctx);
     const before = MockHost.requests.items.len;

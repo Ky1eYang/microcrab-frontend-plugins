@@ -149,6 +149,7 @@
     const observeContainer = activeModal ? activeModal.querySelector(".modal-footer") : document.getElementById("operation-controls");
     if (observe.parentElement !== observeContainer) observeContainer.appendChild(observe);
     status.textContent = state.mutation_error || state.error || (busy() ? (isZh() ? "变更状态：" : "Change status: ") + state.mutation_status : "");
+    if (status.dataset) status.dataset.loading = busy() && !state.mutation_error && !state.error ? "true" : "false";
     observe.disabled = Boolean(state.mutation_observing);
     observe.hidden = !["unknown", "queued"].includes(state.mutation_status);
     observe.textContent = isZh() ? "查询此操作结果" : "Observe this operation";
@@ -172,7 +173,7 @@
 
     // 1. If currently loading and no snapshot exists yet
     if (state.loading && !state.has_snapshot && allKeys.length === 0) {
-      el.list.innerHTML = `<div style="text-align:center;padding:24px;color:var(--text-sub);">${i18n.loading()}</div>`;
+      el.list.innerHTML = `<div style="display:flex;align-items:center;justify-content:center;gap:8px;padding:24px;color:var(--text-sub);"><span class="du-spinner-ring" aria-hidden="true"></span><span>${i18n.loading()}</span></div>`;
       el.summary.textContent = "";
       return;
     }

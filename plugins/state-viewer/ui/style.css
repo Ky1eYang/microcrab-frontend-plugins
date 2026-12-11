@@ -57,9 +57,9 @@ body {
 .search-input {
   width: 100%;
   padding: 6px 10px 6px 28px;
-  background: var(--bg-input);
+  background: var(--microcrab-surface);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 1px;
   color: var(--text-main);
   font-size: 12px;
   outline: none;
@@ -96,7 +96,7 @@ body {
   padding: 6px 10px;
   font-size: 12px;
   font-weight: 500;
-  border-radius: 6px;
+  border-radius: 1px;
   border: 1px solid var(--border);
   background: var(--microcrab-bg-subtle);
   color: var(--text-main);
@@ -129,6 +129,7 @@ body {
 /* Stats */
 .meta-summary {
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
   color: var(--text-sub);
   margin-bottom: 10px;
   display: flex;
@@ -146,7 +147,7 @@ body {
 .var-card {
   background: var(--bg-card);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 1px;
   padding: 10px 12px;
   transition: all 0.15s ease;
 }
@@ -182,10 +183,11 @@ body {
 }
 
 .badge {
+  font-family: var(--font-mono);
   font-size: 10px;
   font-weight: 500;
   padding: 1px 6px;
-  border-radius: 12px;
+  border-radius: 1px;
   text-transform: uppercase;
   letter-spacing: 0.3px;
 }
@@ -199,14 +201,15 @@ body {
 .val-preview {
   background: var(--microcrab-bg-subtle);
   padding: 6px 8px;
-  border-radius: 4px;
+  border-radius: 1px;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-main);
   overflow-x: auto;
   white-space: pre-wrap;
   word-break: break-all;
-  border: 1px solid var(--border);
+  border: 0;
+  border-inline-start: 2px solid var(--border);
 }
 
 .card-footer {
@@ -230,7 +233,7 @@ body {
   justify-content: center;
   width: 26px;
   height: 26px;
-  border-radius: 4px;
+  border-radius: 1px;
   border: 1px solid var(--border);
   background: var(--microcrab-bg-subtle);
   color: var(--text-sub);
@@ -277,7 +280,7 @@ body {
 .modal-box {
   background: var(--microcrab-surface);
   border: 1px solid var(--microcrab-border-strong);
-  border-radius: 10px;
+  border-radius: 1px;
   width: 100%;
   max-width: 520px;
   box-shadow: var(--microcrab-shadow-modal);
@@ -313,7 +316,7 @@ body {
   height: 180px;
   background: var(--bg-input);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 1px;
   color: var(--text-main);
   font-family: var(--font-mono);
   font-size: 12px;
@@ -371,4 +374,44 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   background: var(--microcrab-ink);
   color: var(--microcrab-ink-contrast);
   border-color: var(--microcrab-danger);
+}
+
+.du-spinner-ring {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.5px solid var(--microcrab-border-strong);
+  border-top-color: var(--microcrab-text);
+  animation: du-spin 700ms linear infinite;
+  flex-shrink: 0;
+}
+
+#operation-status[data-loading="true"]::before {
+  content: "";
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  margin-inline-end: 6px;
+  border-radius: 50%;
+  border: 1.5px solid var(--microcrab-border-strong);
+  border-top-color: var(--microcrab-text);
+  animation: du-spin 700ms linear infinite;
+  vertical-align: -2px;
+}
+
+@keyframes du-spin { to { transform: rotate(360deg); } }
+
+html, body {
+  scrollbar-width: thin;
+  scrollbar-color: var(--microcrab-border-strong) transparent;
+}
+
+@media (forced-colors: active) {
+  button:focus-visible, input:focus-visible, textarea:focus-visible { outline-color: Highlight; }
+  .search-input, .editor-textarea, .btn, .btn-icon, .var-card, .modal-box { border-color: ButtonText; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .du-spinner-ring, #operation-status[data-loading="true"]::before { animation: none; border-style: dashed; }
 }

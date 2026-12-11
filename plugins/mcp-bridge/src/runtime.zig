@@ -233,7 +233,7 @@ pub fn Runtime(comptime Host: type) type {
                 const entry = self.currentHealth(id, server);
                 if (entry == .null) continue;
                 var row = j.object(a);
-                for ([_][]const u8{ "status", "tool_count", "checked_at_ms" }) |key| {
+                for ([_][]const u8{ "status", "tool_count", "checked_at_ms", "error" }) |key| {
                     if (entry.object.get(key)) |value| try j.set(&row, key, value);
                 }
                 try j.set(&health, id, row);
@@ -259,7 +259,7 @@ pub fn Runtime(comptime Host: type) type {
             var next = j.array(a);
             for (value.array.items) |server| {
                 var row = j.object(a);
-                for ([_][]const u8{ "id", "endpoint", "origin", "enabled", "requires_reenable", "config_pin" }) |key| try j.set(&row, key, try j.clone(a, j.get(server, key)));
+                for ([_][]const u8{ "id", "endpoint", "origin", "enabled", "requires_reenable", "config_pin", "has_authorization", "authorization_scheme" }) |key| try j.set(&row, key, try j.clone(a, j.get(server, key)));
                 try next.array.append(row);
             }
             const encoded = try j.stringify(a, next);
@@ -356,13 +356,14 @@ pub fn Runtime(comptime Host: type) type {
                 try j.set(&row, "config_pin", try j.clone(ha, pin));
                 try j.set(&row, "status", j.string(if (message != null) "failed" else "online"));
                 try j.set(&row, "tool_count", .{ .integer = @intCast(slot.operation.tools.items.len) });
+                if (message) |m| try j.set(&row, "error", j.string(try ha.dupe(u8, m[0..@min(m.len, 512)])));
                 if (finiteNumber(j.get(ctx, "host_time_ms"))) |n| try j.set(&row, "checked_at_ms", n);
                 try j.set(&health, try ha.dupe(u8, id), row);
                 self.freeArena(self.health_arena);
                 self.health_arena = next_health_arena;
                 self.health = health;
                 health_transferred = true;
-                if (message) |m| try self.setError(m) else self.clearOwned(&self.last_error);
+                self.clearOwned(&self.last_error);
                 return self.result(a, null);
             }
             try self.finishRecord(slot, output, message, unknown, ctx, status);
@@ -511,7 +512,7 @@ pub fn Runtime(comptime Host: type) type {
                 },
                 .notify => {
                     const status = j.uint(j.get(value, "status")) orelse 0;
-                    if (status != 202 and status != 204) {
+                    if (status != 200 and status != 202 and status != 204) {
                         op.diagnostic = try std.fmt.allocPrint(oa, "MCP initialized notification failed (HTTP status {d})", .{status});
                         return error.InitializedNotificationRejected;
                     }

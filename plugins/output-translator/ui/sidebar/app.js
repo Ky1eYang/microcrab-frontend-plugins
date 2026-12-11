@@ -35,6 +35,7 @@
     $("translated").textContent = Number.isFinite(metrics.translated) ? String(metrics.translated) : "—";
     $("average").textContent = Number.isFinite(metrics.average_ms) ? Math.round(metrics.average_ms) + " ms" : "—";
     feedback(state.error || state.status || (state.pending ? t("pending") : ""));
+    if ($("feedback").dataset) $("feedback").dataset.loading = state.pending && !state.error ? "true" : "false";
   }
   ["source", "target", "provider", "auto_translate", "assistant_only", "display_mode", "skip_same_language"].forEach((id) => $(id).addEventListener("change", () => { dirty.add(id); render(); }));
   function submit() {
