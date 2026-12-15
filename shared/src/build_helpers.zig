@@ -146,7 +146,7 @@ pub fn addFrontendInstall(b: *std.Build, installer: *std.Build.Step.Compile, nam
     if (destination) |directory| {
         run.addArgs(&.{ "--destination", b.pathFromRoot(directory) });
     } else {
-        run.addArgs(&.{ "--destination", b.pathFromRoot("../microcrab-frontend/frontend/public/plugins"), "--destination", b.pathFromRoot("../public/plugins") });
+        run.addArgs(&.{ "--destination", b.pathFromRoot("../microcrab-apps/microcrab-web/frontend/public/plugins"), "--destination", b.pathFromRoot("../public/plugins") });
     }
     run.has_side_effects = true;
     b.step(name, "Stage selected validated Components and atomically merge each destination index").dependOn(&run.step);

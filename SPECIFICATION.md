@@ -58,7 +58,7 @@ flowchart TB
 | :--- | :--- | :--- | :--- |
 | `fixture` | 无宿主导入 | `plugin-exports` | 无需环境交互的纯算法、基准测试或行为演示插件 |
 | `surface-fixture` | `conversation` | `plugin-exports` | 会话只读装饰、消息元数据展示类插件 |
-| `state-viewer` | `session-state`, `session-state-write` | `plugin-exports` | 会话状态查看、上下文变量受控编辑类插件 |
+| `state-viewer` | `session-state`, `session-state-write` | `plugin-exports` | Variables Injector，仅管理 client 拥有的可见普通自定义变量 |
 | `output-translator`| `conversation`, `storage`, `net`, `resources` | `plugin-exports` | 文本翻译、内容结构增强、端点代理类插件 |
 | `tool-plugin` | `net`, `resources` | `plugin-exports`, `start-tool`, `cancel-tool` | 外部工具提供者、MCP 服务器桥接、执行代理类插件 |
 | `client-plugin` | `session-state`, `session-state-write`, `net`, `conversation`, `storage`, `session-manager` | `plugin-exports` | 通用客户端扩展 |

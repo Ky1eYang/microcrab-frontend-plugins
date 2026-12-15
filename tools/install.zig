@@ -229,9 +229,9 @@ test "aggregate selected updates preserve unrelated records and explicit choices
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const source = try std.fmt.allocPrint(a, "{{\"version\":1,\"plugins\":[{{\"id\":\"custom\",\"file\":\"custom/{s}/plugin.wasm\",\"sha256\":\"{s}\",\"default_enabled\":false}},{{\"id\":\"microcrab.state-viewer\",\"file\":\"microcrab.state-viewer/{s}/plugin.wasm\",\"sha256\":\"{s}\",\"default_enabled\":false,\"supersedes\":[\"{s}\"]}}]}}", .{ test_digest, test_digest, test_digest, test_digest, test_digest });
+    const source = try std.fmt.allocPrint(a, "{{\"version\":1,\"plugins\":[{{\"id\":\"custom\",\"file\":\"custom/{s}/plugin.wasm\",\"sha256\":\"{s}\",\"default_enabled\":false}},{{\"id\":\"microcrab.variables-injector\",\"file\":\"microcrab.variables-injector/{s}/plugin.wasm\",\"sha256\":\"{s}\",\"default_enabled\":false,\"supersedes\":[\"{s}\"]}}]}}", .{ test_digest, test_digest, test_digest, test_digest, test_digest });
     const result = try updateIndex(a, source, &.{
-        .{ .id = "microcrab.state-viewer", .path = "", .default_enabled = true, .digest = test_digest },
+        .{ .id = "microcrab.variables-injector", .path = "", .default_enabled = true, .digest = test_digest },
         .{ .id = "microcrab.mcp-bridge", .path = "", .default_enabled = true, .digest = test_digest },
     }, null);
     const parsed = try std.json.parseFromSlice(std.json.Value, a, result, .{});

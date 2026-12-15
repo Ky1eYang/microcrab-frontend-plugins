@@ -38,11 +38,21 @@ fn clear(dest: *[]const u8) void {
     dest.* = "";
 }
 fn validWitness(value: Value) bool {
+    if (field(value, "checkpoint_id") != .null) return false;
     const runtime = string(field(value, "runtime_instance_id")) orelse return false;
     const revision = string(field(value, "variables_revision")) orelse return false;
     if (runtime.len == 0 or revision.len == 0) return false;
     for (revision) |c| if (!std.ascii.isDigit(c)) return false;
     return true;
+}
+fn matchesInspection(expected: Value, inspected: Value) bool {
+    if (!validWitness(expected) or !validWitness(inspected)) return false;
+    return equals(field(expected, "runtime_instance_id"), string(field(inspected, "runtime_instance_id")).?) and
+        equals(field(expected, "variables_revision"), string(field(inspected, "variables_revision")).?);
+}
+fn savedWitness(value: Value) bool {
+    const checkpoint = string(field(value, "checkpoint_id")) orelse return false;
+    return checkpoint.len > 0 and field(value, "runtime_instance_id") == .null and field(value, "variables_revision") == .null;
 }
 fn validUuid(id: []const u8) bool {
     if (id.len != 36) return false;
@@ -57,19 +67,35 @@ fn validUuid(id: []const u8) bool {
     }
     return nonzero;
 }
-fn fieldExists(values: Value, metadata: Value, key: []const u8) bool {
-    return (values == .object and values.object.contains(key)) or
-        equals(field(field(metadata, key), "visibility"), "secret");
+fn owned(metadata: Value, descriptors: Value, key: []const u8) bool {
+    const meta = field(metadata, key);
+    return equals(field(meta, "owner"), "client") and equals(field(meta, "visibility"), "visible") and
+        equals(field(field(descriptors, key), "kind"), "custom");
 }
 fn permitted(values: Value, metadata: Value, descriptors: Value, key: []const u8, deleting: bool) bool {
-    if (values != .object) return false;
-    const meta = field(metadata, key);
-    if (!fieldExists(values, metadata, key)) return false;
-    if (!deleting and equals(field(meta, "visibility"), "secret")) return false;
-    const descriptor = field(descriptors, key);
-    if (!equals(field(descriptor, "kind"), "custom")) return false;
-    if (deleting) return truth(field(descriptor, "deletable")) and equals(field(meta, "owner"), "client");
-    return truth(field(descriptor, "editable"));
+    if (values != .object or !values.object.contains(key) or !owned(metadata, descriptors, key)) return false;
+    return truth(field(field(descriptors, key), if (deleting) "deletable" else "editable"));
+}
+// Keep only occupied names for excluded rows. No protected value enters the
+// cached snapshot, HTML view, search, edit controls or operation payload.
+fn project(a: std.mem.Allocator, result: Value) !Value {
+    const values = field(result, "values");
+    const metadata = field(result, "metadata");
+    const descriptors = field(result, "descriptors");
+    var snapshot = Value{ .object = std.json.ObjectMap.init(a) };
+    var names = std.json.ObjectMap.init(a);
+    for ([_]Value{ values, metadata, descriptors }) |source| {
+        for (source.object.keys()) |key| try names.put(key, .null);
+    }
+    try snapshot.object.put("names", .{ .object = names });
+    inline for (.{ "values", "metadata", "descriptors" }) |label| {
+        var filtered = std.json.ObjectMap.init(a);
+        for (values.object.keys()) |key| {
+            if (owned(metadata, descriptors, key)) try filtered.put(key, field(field(result, label), key));
+        }
+        try snapshot.object.put(label, .{ .object = filtered });
+    }
+    return snapshot;
 }
 fn requestId(value: Value) ?u32 {
     if (value != .integer or value.integer < 0 or value.integer > std.math.maxInt(u32)) return null;
@@ -94,6 +120,23 @@ fn resultSucceeded(payload: Value) !bool {
     return ok.bool;
 }
 
+// A valid individual edit can still overflow the combined snapshot once the
+// reply, descriptors and other keys are included. Check the actual projection.
+fn fitsView(value: Value, depth: usize, nodes: *usize) bool {
+    nodes.* += 1;
+    if (depth > 24 or nodes.* > 4096) return false;
+    switch (value) {
+        .array => |items| for (items.items) |child| {
+            if (!fitsView(child, depth + 1, nodes)) return false;
+        },
+        .object => |items| for (items.values()) |child| {
+            if (!fitsView(child, depth + 1, nodes)) return false;
+        },
+        else => {},
+    }
+    return true;
+}
+
 pub const StateManager = struct {
     values_json: []const u8 = "",
     metadata_json: []const u8 = "",
@@ -104,18 +147,22 @@ pub const StateManager = struct {
     target: []const u8 = "",
     loading: bool = false,
     has_snapshot: bool = false,
-    show_invisible: bool = false,
+    limited: bool = false,
+    names_json: []const u8 = "",
     error_msg: []const u8 = "",
     locale: []const u8 = "zh-CN",
     inspection_request: ?u32 = null,
+    surface_generation: ?i64 = null,
+    inspection_generation: ?i64 = null,
     mutation_request: ?u32 = null,
     observation_request: ?u32 = null,
     mutation_status: []const u8 = "idle",
     mutation_operation_id: []const u8 = "",
     mutation_error: []const u8 = "",
-    // These immutable copies survive refreshes and uncertain completions.
-    mutation_expected: []const u8 = "",
-    mutation_change: []const u8 = "",
+    submitted_draft: []const u8 = "",
+    mutation_generation: ?i64 = null,
+    observation_generation: ?i64 = null,
+    last_mount: ?i64 = null,
 
     pub var global: StateManager = .{};
 
@@ -127,6 +174,7 @@ pub const StateManager = struct {
         updateContextInner(ctx_json) catch |err| {
             clear(&global.session_id);
             clear(&global.target);
+            clear(&global.submitted_draft);
             global.inspection_request = null;
             global.loading = false;
             global.has_snapshot = false;
@@ -148,15 +196,16 @@ pub const StateManager = struct {
         const scope = try encode(.{ field(ctx, "server_origin"), field(ctx, "owner_id"), sid_value, field(ctx, "instance_generation"), field(ctx, "history_generation") });
         defer allocator.free(scope);
         if (!std.mem.eql(u8, global.scope, scope)) {
+            clear(&global.names_json);
             clear(&global.values_json);
             clear(&global.metadata_json);
             clear(&global.descriptors_json);
             clear(&global.witness);
             clear(&global.error_msg);
             clear(&global.mutation_operation_id);
+            clear(&global.submitted_draft);
             clear(&global.mutation_error);
-            clear(&global.mutation_expected);
-            clear(&global.mutation_change);
+            global.last_mount = null;
             global.loading = false;
             global.has_snapshot = false;
             global.inspection_request = null;
@@ -166,6 +215,8 @@ pub const StateManager = struct {
             try replace(&global.scope, scope);
         }
         try replace(&global.session_id, sid);
+        const generation = field(ctx, "surface_generation");
+        global.surface_generation = if (generation == .integer) generation.integer else null;
         const target = string(field(field(ctx, "surface"), "target")) orelse "";
         try replace(&global.target, target);
         if (string(field(ctx, "locale"))) |locale| global.locale = if (std.mem.startsWith(u8, locale, "en")) "en-US" else "zh-CN";
@@ -177,15 +228,31 @@ pub const StateManager = struct {
     fn writableSurface() bool {
         return hasSession() and (std.mem.eql(u8, global.target, "sidebar") or std.mem.eql(u8, global.target, "expanded-page"));
     }
+    pub fn surfaceGeneration() i64 {
+        return global.surface_generation orelse 0;
+    }
     pub fn ensureInspection() !void {
-        if (!hasSession() or global.loading or global.has_snapshot) return;
-        try refresh();
+        if (!hasSession()) return;
+        // A new mount can recover an orphaned request. A still-visible peer
+        // keeps its request identity and may complete before observation.
+        if (global.surface_generation) |generation| {
+            if (global.last_mount == null or generation > global.last_mount.?) {
+                global.last_mount = generation;
+                if (global.loading and global.inspection_generation != generation) {
+                    global.inspection_request = null;
+                    global.loading = false;
+                    return refresh();
+                }
+            }
+        }
+        if (!global.loading and !global.has_snapshot) try refresh();
     }
     fn refresh() !void {
         if (!hasSession() or global.loading) return;
         switch (shared.host.session_state.send("state-inspection", "{}")) {
             .ok => |id| {
                 global.inspection_request = id;
+                global.inspection_generation = global.surface_generation;
                 global.loading = true;
                 clear(&global.error_msg);
             },
@@ -208,19 +275,41 @@ pub const StateManager = struct {
         if (parsed.value != .object) return error.ActionPayloadMustBeObject;
         if (!writableSurface()) return error.SessionSurfaceRequired;
         if (std.mem.eql(u8, action, "refresh")) {
+            // A terminal diagnostic can be the only thing keeping an otherwise
+            // usable snapshot over budget. Never retire an uncertain operation.
+            if (global.limited and (std.mem.eql(u8, global.mutation_status, "error") or std.mem.eql(u8, global.mutation_status, "saved"))) {
+                clear(&global.mutation_error);
+                if (global.submitted_draft.len == 0) {
+                    clear(&global.mutation_operation_id);
+                    global.mutation_status = "idle";
+                }
+            }
+            // The requesting surface may have outlived the one that started the read.
+            if (global.inspection_generation != global.surface_generation) {
+                global.inspection_request = null;
+                global.loading = false;
+            }
             try refresh();
-        } else if (std.mem.eql(u8, action, "toggle-invisible")) {
-            global.show_invisible = !global.show_invisible;
         } else if (std.mem.eql(u8, action, "save-json") or std.mem.eql(u8, action, "delete-field")) {
             try mutate(parsed.value, std.mem.eql(u8, action, "delete-field"));
         } else if (std.mem.eql(u8, action, "observe-operation") or std.mem.eql(u8, action, "observe-json")) {
             try observe();
+        } else if (std.mem.eql(u8, action, "restore-draft")) {
+            // Send the text separately. The combined snapshot and draft can
+            // exceed the document limit even when both fit independently.
+            if (global.submitted_draft.len > 0 and equals(field(parsed.value, "operation_id"), global.mutation_operation_id)) {
+                return allocator.dupe(u8, global.submitted_draft);
+            }
+        } else if (std.mem.eql(u8, action, "discard-draft")) {
+            if (equals(field(parsed.value, "operation_id"), global.mutation_operation_id) and std.mem.eql(u8, global.mutation_status, "error")) {
+                clear(&global.submitted_draft);
+            }
         }
         return buildViewStateJson(allocator);
     }
     fn mutate(payload: Value, deleting: bool) !void {
         if (global.mutation_request != null or global.observation_request != null or std.mem.eql(u8, global.mutation_status, "queued") or std.mem.eql(u8, global.mutation_status, "unknown")) return error.ObservePendingOperationBeforeSaving;
-        if (!global.has_snapshot) return error.AtomicInspectionRequired;
+        if (!global.has_snapshot or global.limited) return error.AtomicInspectionRequired;
         const key = string(field(payload, "key")) orelse return error.MissingStringKey;
         if (key.len == 0) return error.EmptyKey;
         const op = string(field(payload, "operation_id")) orelse return error.OperationUuidRequired;
@@ -232,7 +321,9 @@ pub const StateManager = struct {
         defer metadata.deinit();
         var descriptors = try parse(global.descriptors_json);
         defer descriptors.deinit();
-        const exists = fieldExists(values.value, metadata.value, key);
+        var names = try parse(global.names_json);
+        defer names.deinit();
+        const exists = names.value.object.contains(key);
         const is_new_value = field(payload, "is_new");
         if (is_new_value != .null and is_new_value != .bool) return error.IsNewMustBeBoolean;
         const is_new = truth(is_new_value);
@@ -240,9 +331,14 @@ pub const StateManager = struct {
         if (!is_new and !permitted(values.value, metadata.value, descriptors.value, key, deleting)) return error.DescriptorDoesNotPermitMutation;
         var current_witness = try parse(global.witness);
         defer current_witness.deinit();
-        const expected = if (field(payload, "expected") != .null) field(payload, "expected") else current_witness.value;
+        if (savedWitness(current_witness.value)) return error.SavedStateIsReadOnly;
+        const expected = field(payload, "expected");
         if (!validWitness(expected)) return error.InvalidExpectedWitness;
-        if (!deleting and !payload.object.contains("value")) return error.MissingValue;
+        if (!matchesInspection(expected, current_witness.value)) return replace(&global.error_msg, if (std.mem.eql(u8, global.locale, "en-US")) "State changed. Refresh and reopen the editor." else "状态已变化，请刷新并重新打开编辑器。");
+        const text = if (deleting) "" else string(field(payload, "draft_text")) orelse return error.MissingValue;
+        var json = if (!deleting and truth(field(payload, "is_json"))) try parse(text) else null;
+        defer if (json) |*parsed| parsed.deinit();
+        const value = if (json) |parsed| parsed.value else Value{ .string = text };
         var change = std.ArrayList(u8).init(allocator);
         defer change.deinit();
         const writer = change.writer();
@@ -254,25 +350,31 @@ pub const StateManager = struct {
             try writer.writeAll("{\"scoped_set\":[{\"name\":");
             try std.json.stringify(key, .{}, writer);
             try writer.writeAll(",\"value\":");
-            try std.json.stringify(field(payload, "value"), .{}, writer);
+            try std.json.stringify(value, .{}, writer);
             try writer.writeAll(",\"visibility\":\"visible\",\"persistence\":\"persisted\",\"editors\":[\"agent\",\"client\",\"runtime\"]}]}");
         } else {
             try writer.writeAll("{\"set\":{");
             try std.json.stringify(key, .{}, writer);
             try writer.writeByte(':');
-            try std.json.stringify(field(payload, "value"), .{}, writer);
+            try std.json.stringify(value, .{}, writer);
             try writer.writeAll("}}");
         }
-        const expected_json = try encode(expected);
-        defer allocator.free(expected_json);
         var change_value = try parse(change.items);
         defer change_value.deinit();
-        const request = try encode(.{ .operation_id = op, .expected = expected, .change = change_value.value });
+        const request = try encode(.{ .operation_id = op, .expected = current_witness.value, .change = change_value.value });
         defer allocator.free(request);
         if (request.len > limit) return error.JsonExceeds4MiB;
-        try replace(&global.mutation_operation_id, op);
-        try replace(&global.mutation_expected, expected_json);
-        try replace(&global.mutation_change, change.items);
+        // The original editor text belongs only to this live plugin scope.
+        // Keep the opening witness even if another surface refreshes the view.
+        const draft = if (deleting) "" else try encode(.{ .draft_restore = .{ .operation_id = op, .key = key, .text = text, .expected = current_witness.value, .is_new = is_new } });
+        {
+            errdefer if (draft.len > 0) allocator.free(draft);
+            if (draft.len > 64 * 1024) return error.DraftExceedsWebviewLimit;
+            try replace(&global.mutation_operation_id, op);
+        }
+        clear(&global.submitted_draft);
+        global.submitted_draft = draft;
+        global.mutation_generation = global.surface_generation;
         clear(&global.mutation_error);
         clear(&global.error_msg);
         switch (shared.host.session_state_write.send("state-change", request)) {
@@ -287,13 +389,22 @@ pub const StateManager = struct {
             },
         }
     }
+    fn recoverable(self: *const StateManager) bool {
+        return self.mutation_request != null and self.surface_generation != self.mutation_generation;
+    }
+    fn observingHere(self: *const StateManager) bool {
+        return self.observation_request != null and self.surface_generation == self.observation_generation;
+    }
     fn observe() !void {
-        if (global.mutation_operation_id.len == 0 or global.observation_request != null) return error.NoOperationToObserve;
-        if (!std.mem.eql(u8, global.mutation_status, "unknown") and !std.mem.eql(u8, global.mutation_status, "queued")) return error.OperationDoesNotNeedObservation;
+        if (global.mutation_operation_id.len == 0 or global.observingHere()) return error.NoOperationToObserve;
+        if (!std.mem.eql(u8, global.mutation_status, "unknown") and !std.mem.eql(u8, global.mutation_status, "queued") and !global.recoverable()) return error.OperationDoesNotNeedObservation;
         const request = try encode(.{ .operation_id = global.mutation_operation_id });
         defer allocator.free(request);
         switch (shared.host.session_state_write.send("state-operation", request)) {
-            .ok => |id| global.observation_request = id,
+            .ok => |id| {
+                global.observation_request = id;
+                global.observation_generation = global.surface_generation;
+            },
             .err => |message| {
                 defer if (message.len > 0) allocator.free(message);
                 try replace(&global.mutation_error, message);
@@ -330,20 +441,26 @@ pub const StateManager = struct {
             global.inspection_request = null;
             global.loading = false;
             if (!successful) return failure(string(field(payload, "error")) orelse "State inspection failed without an error message");
-            if (field(result, "values") != .object or field(result, "metadata") != .object or field(result, "descriptors") != .object or !validWitness(field(result, "witness"))) return failure("Atomic inspection requires values, metadata, descriptors and a valid witness");
+            const witness = field(result, "witness");
+            if (field(result, "values") != .object or field(result, "metadata") != .object or field(result, "descriptors") != .object or !(validWitness(witness) or savedWitness(witness))) return failure("Atomic inspection requires values, metadata, descriptors and a valid witness");
             // Prepare the entire snapshot before replacing any visible part.
             var installed = false;
-            const v = try encode(field(result, "values"));
+            const snapshot = try project(parsed.arena.allocator(), result);
+            const names = try encode(field(snapshot, "names"));
+            errdefer if (!installed) allocator.free(names);
+            const v = try encode(field(snapshot, "values"));
             errdefer if (!installed) allocator.free(v);
-            const m = try encode(field(result, "metadata"));
+            const m = try encode(field(snapshot, "metadata"));
             errdefer if (!installed) allocator.free(m);
-            const d = try encode(field(result, "descriptors"));
+            const d = try encode(field(snapshot, "descriptors"));
             errdefer if (!installed) allocator.free(d);
             const w = try encode(field(result, "witness"));
+            clear(&global.names_json);
             clear(&global.values_json);
             clear(&global.metadata_json);
             clear(&global.descriptors_json);
             clear(&global.witness);
+            global.names_json = names;
             global.values_json = v;
             global.metadata_json = m;
             global.descriptors_json = d;
@@ -362,7 +479,10 @@ pub const StateManager = struct {
             } else {
                 const status = field(result, "status");
                 if (equals(status, "applied")) {
+                    global.mutation_request = null;
+                    global.observation_request = null;
                     global.mutation_status = "saved";
+                    clear(&global.submitted_draft);
                     clear(&global.mutation_error);
                     // A pre-write inspection must not overwrite the post-write one.
                     global.inspection_request = null;
@@ -370,44 +490,74 @@ pub const StateManager = struct {
                     try refresh();
                 } else if (equals(status, "queued")) {
                     global.mutation_status = "queued";
-                } else if (equals(status, "rejected")) {
-                    global.mutation_status = "error";
-                    const reason = try encode(field(result, "reason"));
-                    defer allocator.free(reason);
-                    try replace(&global.mutation_error, reason);
+                    clear(&global.mutation_error);
+                } else if (equals(status, "unknown") or equals(status, "rejected")) {
+                    const rejected = equals(status, "rejected");
+                    if (rejected) {
+                        global.mutation_request = null;
+                        global.observation_request = null;
+                    }
+                    global.mutation_status = if (rejected) "error" else "unknown";
+                    const reason = field(result, "reason");
+                    try replace(&global.mutation_error, string(field(reason, "message")) orelse string(field(reason, "code")) orelse if (rejected) "Operation rejected" else "Operation outcome is unknown");
                 } else {
                     global.mutation_status = "unknown";
-                    const reason = try encode(result);
-                    defer allocator.free(reason);
-                    try replace(&global.mutation_error, reason);
+                    try replace(&global.mutation_error, "Unrecognized operation status");
                 }
             }
         }
         return buildViewStateJson(allocator);
     }
     pub fn buildViewStateJson(alloc: std.mem.Allocator) ![]const u8 {
+        const full = try projection(alloc, false);
+        errdefer alloc.free(full);
+        if (full.len <= 64 * 1024) {
+            var parsed = try parseWithAllocator(alloc, full);
+            defer parsed.deinit();
+            var nodes: usize = 0;
+            if (fitsView(parsed.value, 0, &nodes)) {
+                global.limited = false;
+                return full;
+            }
+        }
+        // Preserve operation recovery without showing a partial variable set.
+        global.limited = true;
+        const summary = try projection(alloc, true);
+        alloc.free(full);
+        return summary;
+    }
+    fn diagnostic(message: []const u8, limited: bool) []const u8 {
+        if (!limited or message.len <= 1024) return message;
+        var end: usize = 1024;
+        while (message[end] & 0xc0 == 0x80) end -= 1;
+        return message[0..end];
+    }
+    fn projection(alloc: std.mem.Allocator, limited: bool) ![]const u8 {
         var list = std.ArrayList(u8).init(alloc);
         errdefer list.deinit();
         const writer = list.writer();
         try writer.writeAll("{\"values\":");
-        try writer.writeAll(if (global.values_json.len > 0) global.values_json else "{}");
+        try writer.writeAll(if (!limited and global.values_json.len > 0) global.values_json else "{}");
         try writer.writeAll(",\"metadata\":");
-        try writer.writeAll(if (global.metadata_json.len > 0) global.metadata_json else "{}");
+        try writer.writeAll(if (!limited and global.metadata_json.len > 0) global.metadata_json else "{}");
         try writer.writeAll(",\"descriptors\":");
-        try writer.writeAll(if (global.descriptors_json.len > 0) global.descriptors_json else "{}");
+        try writer.writeAll(if (!limited and global.descriptors_json.len > 0) global.descriptors_json else "{}");
         try writer.writeAll(",\"witness\":");
         try writer.writeAll(if (global.witness.len > 0) global.witness else "null");
         const rest = try std.json.stringifyAlloc(alloc, .{
+            .has_submitted_draft = global.submitted_draft.len > 0,
             .session_id = global.session_id,
             .loading = global.loading,
-            .has_snapshot = global.has_snapshot,
-            .show_invisible = global.show_invisible,
+            .has_snapshot = global.has_snapshot and !limited,
+            .limited = limited,
             .locale = global.locale,
-            .@"error" = global.error_msg,
+            .@"error" = diagnostic(global.error_msg, limited),
             .mutation_status = global.mutation_status,
             .mutation_operation_id = global.mutation_operation_id,
-            .mutation_error = global.mutation_error,
-            .mutation_observing = global.observation_request != null,
+            .mutation_error = diagnostic(global.mutation_error, limited),
+            .mutation_generation = if (global.mutation_request != null) global.mutation_generation else null,
+            .observation_generation = if (global.observation_request != null) global.observation_generation else null,
+            .inspection_generation = if (global.inspection_request != null) global.inspection_generation else null,
         }, .{});
         defer alloc.free(rest);
         try writer.writeByte(',');
@@ -415,6 +565,21 @@ pub const StateManager = struct {
         return list.toOwnedSlice();
     }
 };
+
+test "either surviving surface can recover a request without replaying the write" {
+    var state = StateManager{ .mutation_request = 42, .mutation_generation = 3, .surface_generation = 3, .last_mount = 4 };
+    try std.testing.expect(!state.recoverable());
+    state.surface_generation = 4;
+    try std.testing.expect(state.recoverable());
+    state.mutation_generation = 4;
+    state.observation_generation = 4;
+    state.observation_request = 43;
+    try std.testing.expect(state.observingHere());
+    state.surface_generation = 3;
+    try std.testing.expect(state.recoverable());
+    try std.testing.expect(!state.observingHere());
+    try std.testing.expectEqual(@as(?u32, 42), state.mutation_request);
+}
 
 test "event result requires the exact broker envelope and explicit boolean success" {
     const a = std.testing.allocator;
@@ -446,68 +611,30 @@ test "UUIDs require complete hex identity and never synthesize a fallback" {
     try std.testing.expect(!validUuid("00000000-0000-0000-0000-000000000000"));
 }
 
-test "descriptor policy fails closed and deletion requires client ownership" {
+test "only ordinary Client rows are projected and every occupied name blocks creation" {
     const a = std.testing.allocator;
-    var values = try std.json.parseFromSlice(Value, a, "{\"x\":1}", .{});
-    defer values.deinit();
-    var metadata = try std.json.parseFromSlice(Value, a, "{\"x\":{\"owner\":\"agent\"}}", .{});
-    defer metadata.deinit();
-    var descriptors = try std.json.parseFromSlice(Value, a, "{\"x\":{\"kind\":\"custom\",\"editable\":true,\"deletable\":true}}", .{});
-    defer descriptors.deinit();
-    try std.testing.expect(permitted(values.value, metadata.value, descriptors.value, "x", false));
-    try std.testing.expect(!permitted(values.value, metadata.value, descriptors.value, "x", true));
-    try std.testing.expect(!permitted(values.value, metadata.value, .null, "x", false));
-}
-
-test "metadata-only Secret deletion requires exact custom descriptor and client ownership" {
-    const a = std.testing.allocator;
-    const Case = struct {
-        values: []const u8 = "{}",
-        metadata: []const u8 = "{\"TOKEN\":{\"visibility\":\"secret\",\"owner\":\"client\"}}",
-        descriptors: []const u8 = "{\"TOKEN\":{\"kind\":\"custom\",\"editable\":false,\"deletable\":true}}",
-        deleting: bool = true,
-        allowed: bool = false,
-    };
-    const cases = [_]Case{
-        .{ .allowed = true },
-        .{ .descriptors = "{\"TOKEN\":{\"kind\":\"custom\",\"editable\":false,\"deletable\":false}}" },
-        .{ .descriptors = "{\"TOKEN\":{\"kind\":\"framework\",\"deletable\":true}}" },
-        .{ .descriptors = "{}" },
-        .{ .metadata = "{\"TOKEN\":{\"visibility\":\"secret\",\"owner\":\"agent\"}}" },
-        .{ .metadata = "{\"TOKEN\":{\"visibility\":\"secret\"}}" },
-        .{ .metadata = "{\"TOKEN\":{\"visibility\":\"visible\",\"owner\":\"client\"}}" },
-        .{ .metadata = "{\"TOKEN\":{\"visibility\":\"invisible\",\"owner\":\"client\"}}" },
-        .{ .metadata = "{}" },
-        .{ .deleting = false },
-        .{ .deleting = false, .descriptors = "{\"TOKEN\":{\"kind\":\"custom\",\"editable\":true,\"deletable\":true}}" },
-        .{ .values = "null" },
-        .{ .values = "{\"TOKEN\":\"{{secret:TOKEN}}\"}", .allowed = true },
-        .{ .values = "{\"TOKEN\":\"{{secret:TOKEN}}\"}", .deleting = false, .descriptors = "{\"TOKEN\":{\"kind\":\"custom\",\"editable\":true,\"deletable\":true}}" },
-        .{ .values = "{\"TOKEN\":1}", .metadata = "{\"TOKEN\":{\"visibility\":\"visible\",\"owner\":\"client\"}}", .allowed = true },
-    };
-    for (cases) |case| {
-        var values = try parseWithAllocator(a, case.values);
-        defer values.deinit();
-        var metadata = try parseWithAllocator(a, case.metadata);
-        defer metadata.deinit();
-        var descriptors = try parseWithAllocator(a, case.descriptors);
-        defer descriptors.deinit();
-        try std.testing.expectEqual(case.allowed, permitted(values.value, metadata.value, descriptors.value, "TOKEN", case.deleting));
-        try std.testing.expect(!fieldExists(values.value, metadata.value, "OTHER"));
-        try std.testing.expect(!permitted(values.value, metadata.value, descriptors.value, "OTHER", case.deleting));
+    var parsed = try parseWithAllocator(a,
+        \\{"values":{"mine":null,"agent":7,"internal":2,"base":3,"ambiguous":1,"hidden":"forbidden"},
+        \\ "metadata":{"mine":{"visibility":"visible","owner":"client"},"agent":{"visibility":"visible","owner":"agent"},"internal":{"visibility":"visible","owner":"runtime"},"hidden":{"owner":"client","visibility":"invisible"},"omitted":{"visibility":"secret","owner":"client"}},
+        \\ "descriptors":{"mine":{"kind":"custom","editable":true,"deletable":false},"agent":{"kind":"custom","editable":true},"internal":{"kind":"custom"},"base":{"kind":"framework"},"hidden":{"kind":"custom"},"reserved":{"kind":"framework"}}}
+    );
+    defer parsed.deinit();
+    const view = try project(parsed.arena.allocator(), parsed.value);
+    const v = field(view, "values");
+    const m = field(view, "metadata");
+    const d = field(view, "descriptors");
+    try std.testing.expectEqual(@as(usize, 1), v.object.count());
+    try std.testing.expectEqual(@as(usize, 1), m.object.count());
+    try std.testing.expectEqual(@as(usize, 1), d.object.count());
+    try std.testing.expect(permitted(v, m, d, "mine", false));
+    try std.testing.expect(!permitted(v, m, d, "mine", true));
+    const names = field(view, "names").object;
+    for ([_][]const u8{ "agent", "internal", "base", "ambiguous", "hidden", "omitted", "reserved" }) |key| {
+        try std.testing.expect(names.contains(key));
+        try std.testing.expect(!permitted(field(parsed.value, "values"), field(parsed.value, "metadata"), field(parsed.value, "descriptors"), key, false));
+        try std.testing.expect(!permitted(v, m, d, key, true));
     }
-}
-
-test "new variable collision checks include omitted Secret names" {
-    const a = std.testing.allocator;
-    var values = try parseWithAllocator(a, "{\"PUBLIC\":0}");
-    defer values.deinit();
-    var metadata = try parseWithAllocator(a, "{\"TOKEN\":{\"visibility\":\"secret\"},\"MISSING\":{\"visibility\":\"visible\"}}");
-    defer metadata.deinit();
-    try std.testing.expect(fieldExists(values.value, metadata.value, "TOKEN"));
-    try std.testing.expect(fieldExists(values.value, metadata.value, "PUBLIC"));
-    try std.testing.expect(!fieldExists(values.value, metadata.value, "MISSING"));
-    try std.testing.expect(!fieldExists(values.value, metadata.value, "NEW"));
+    try std.testing.expect(!names.contains("new"));
 }
 
 test "canonical dynamic parser rejects nested duplicate keys and trailing JSON" {
@@ -537,4 +664,22 @@ test "JSON input budget and witness and request identities fail closed" {
     try std.testing.expect(requestId(.{ .integer = 4294967296 }) == null);
     try std.testing.expect(requestId(.{ .string = "1" }) == null);
     try std.testing.expectEqual(@as(?u32, 23), requestId(.{ .integer = 23 }));
+}
+
+test "an editor cannot substitute a future, stale or different runtime witness" {
+    const a = std.testing.allocator;
+    var live = try parseWithAllocator(a, "{\"runtime_instance_id\":\"r\",\"variables_revision\":\"2\"}");
+    defer live.deinit();
+    try std.testing.expect(matchesInspection(live.value, live.value));
+    for ([_][]const u8{
+        "{\"runtime_instance_id\":\"r\",\"variables_revision\":\"1\"}",
+        "{\"runtime_instance_id\":\"r\",\"variables_revision\":\"3\"}",
+        "{\"runtime_instance_id\":\"other\",\"variables_revision\":\"2\"}",
+        "{\"checkpoint_id\":\"saved\"}",
+        "null",
+    }) |text| {
+        var candidate = try parseWithAllocator(a, text);
+        defer candidate.deinit();
+        try std.testing.expect(!matchesInspection(candidate.value, live.value));
+    }
 }

@@ -11,10 +11,10 @@ comptime {
 // Canonical ABI enum list elements occupy one byte (five cases). Flattened
 // function parameters still use i32. Do not store this list as u32 elements.
 const TARGETS = [_]u8{ 0, 1 };
-const MANIFEST_ID = "microcrab.state-viewer";
-const MANIFEST_NAME = "State Viewer";
+const MANIFEST_ID = "microcrab.variables-injector";
+const MANIFEST_NAME = "Variables Injector";
 const MANIFEST_VERSION = "0.4.0";
-const MANIFEST_DESC = "Inspect and manage session state";
+const MANIFEST_DESC = "Create, edit and delete ordinary client-owned variables";
 
 var manifest_buf: shared.abi.AbiManifest = undefined;
 export fn manifest() *const shared.abi.AbiManifest {
@@ -79,8 +79,11 @@ export fn @"render-view"(target: u32, vars_ptr: [*]const u8, vars_len: usize, ct
     StateManager.ensureInspection() catch |err| return viewFailure(err);
     const state = StateManager.buildViewStateJson(allocator) catch |err| return viewFailure(err);
     defer allocator.free(state);
+    // The document has a stable surface identity even though its view state is shared.
+    const html = std.fmt.allocPrint(allocator, "<span hidden id=injector-mount data-generation={d}></span>{s}", .{ StateManager.surfaceGeneration(), embedded_html }) catch |err| return viewFailure(err);
+    defer allocator.free(html);
     const patch = std.fmt.allocPrint(allocator, "{{\"state\":{s}}}", .{state}) catch |err| return viewFailure(err);
-    const envelope = shared.json.createEnvelope(allocator, embedded_html, "{\"$ref\":\"state\"}") catch |err| {
+    const envelope = shared.json.createEnvelope(allocator, html, "{\"$ref\":\"state\"}") catch |err| {
         allocator.free(patch);
         return viewFailure(err);
     };

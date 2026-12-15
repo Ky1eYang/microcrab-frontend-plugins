@@ -9,8 +9,8 @@ architecture, ABI layouts, and runtime boundaries are in [SPECIFICATION.md](SPEC
 - Communicate with the user in the user's language; write agent prompts, plans, and work records in English.
 - `microcrab-frontend-plugins` owns maintained Zig-based WebAssembly Component plugins
   for the MicroCrab browser client.
-- The canonical WIT interface definition is owned by Frontend at:
-  `microcrab-frontend/crates/client/plugins/wit/client-plugin.wit`.
+- The canonical WIT interface definition is owned by Web (`microcrab-apps`) at:
+  `microcrab-apps/microcrab-web/crates/client/plugins/wit/client-plugin.wit`.
   The local copy at `wit/client-plugin.wit` is an ABI mirror and MUST remain
   byte-for-byte identical to the canonical owner. Never modify local WIT without
   prior frontend authorization and corresponding host runtime updates.

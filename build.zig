@@ -1,6 +1,6 @@
 const std = @import("std");
 const helpers = @import("shared").helpers;
-const state_viewer = @import("plugins/state-viewer/build.zig");
+const variables_injector = @import("plugins/variables-injector/build.zig");
 const mcp_bridge = @import("plugins/mcp-bridge/build.zig");
 const translator = @import("plugins/output-translator/build.zig");
 const prompt_redactor = @import("plugins/prompt-redactor/build.zig");
@@ -9,7 +9,7 @@ const speaker = @import("plugins/external-speaker-test/build.zig");
 pub fn build(b: *std.Build) void {
     const context = helpers.Context.init(b);
     const bundled = [_]helpers.PluginArtifacts{
-        state_viewer.register(b, context, b.path("plugins/state-viewer")),
+        variables_injector.register(b, context, b.path("plugins/variables-injector")),
         mcp_bridge.register(b, context, b.path("plugins/mcp-bridge")),
         translator.register(b, context, b.path("plugins/output-translator")),
         prompt_redactor.register(b, context, b.path("plugins/prompt-redactor")),

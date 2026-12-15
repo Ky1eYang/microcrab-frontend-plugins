@@ -5,7 +5,7 @@ Each plugin uses a WIT world that declares the host interfaces it can import.
 
 Current examples include:
 
-- [State Viewer](<plugins/state-viewer/>) (`state-viewer`) displays session state and supports edits where the host grants mutation authority.
+- [Variables Injector](<plugins/variables-injector/>) (`variables-injector`) manages ordinary Client-owned variables using checked, single-key writes. Reopen the submitted draft in the same live scope and observe a pending operation by its original ID.
 - [MCP Bridge](<plugins/mcp-bridge/>) (`mcp-bridge`) connects configured MCP servers to MicroCrab's tool interface.
 - [Output Translator](<plugins/output-translator/>) (`output-translator`) translates settled conversation text and publishes variants for browser display.
 - [Prompt Redactor](<plugins/prompt-redactor/README.md>) (`prompt-redactor`) scans pasted text locally and lets users review and copy a bounded redacted preview.
@@ -25,7 +25,7 @@ zig build output-translator
 zig build test
 ```
 
-`zig build`, `zig build component`, and `zig build all` build and validate all bundled components by default (excluding External Speaker Test). Use `-Dplugins=state-viewer,output-translator` to select plugins for an aggregate target. `zig build test` runs native tests for the selected plugins plus the installer tests.
+`zig build`, `zig build component`, and `zig build all` build and validate all bundled components by default (excluding External Speaker Test). Use `-Dplugins=variables-injector,output-translator` to select plugins for an aggregate target. `zig build test` runs native tests for the selected plugins plus the installer tests.
 
 ### Standalone build (plugin directory)
 
@@ -89,16 +89,16 @@ external-speaker-test-test` or the package's `zig build test`.
 From the plugin repository root, run an explicit staging target. Relative `-Dinstall-dir` paths are resolved from that root.
 
 ```powershell
-zig build install-output-translator -Dinstall-dir=../microcrab-frontend/frontend/public/plugins
+zig build install-output-translator -Dinstall-dir=../microcrab-apps/microcrab-web/frontend/public/plugins
 ```
 
-Use `install-frontend` for all selected plugins or `install-<slug>` for one. Without `-Dinstall-dir`, both targets stage to `../microcrab-frontend/frontend/public/plugins` and `../public/plugins`. The installer writes content-addressed components and atomically updates each destination's `current.json`.
+Use `install-frontend` for all selected plugins or `install-<slug>` for one. Without `-Dinstall-dir`, both targets stage to `../microcrab-apps/microcrab-web/frontend/public/plugins` and `../public/plugins`. The installer writes content-addressed components and atomically updates each destination's `current.json`.
 
 If using the MicroCrab superproject, run these commands from its root. The second command stages to the specified directory, relative to the caller's working directory.
 
 ```powershell
 cargo xtask wasm zig-plugins -p output-translator
-cargo xtask wasm zig-plugins -p output-translator --install-dir microcrab-frontend/frontend/public/plugins
+cargo xtask wasm zig-plugins -p output-translator --install-dir microcrab-apps/microcrab-web/frontend/public/plugins
 ```
 
 ## Reference
