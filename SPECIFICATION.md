@@ -337,14 +337,17 @@ sequenceDiagram
   must pass `wasm-tools validate` and WIT extraction. The standalone `test` step
   runs only the plugin's native tests; selection, installer tests, and staging
   remain at the repository root.
-- External Speaker is explicitly selected and has no build-time origin. The
-  v0.1.20 relay candidate uses the generic method-aware Host grant for one exact
-  inbox URL. It POSTs once, then opens a GET SSE on the same endpoint only after
-  admission with a verified dialogue alias. Text chunks are fenced to that alias
-  and indexed; a terminal stream without an accepted `done` is unavailable.
-  A user action configures a grant, another sends, and an explicit user action
-  removes the Host's locally persisted bearer. Acknowledged removal is the
-  cleanup boundary; the old Host offers no auto-expiring or session-only
-  credential and never returns a stored key to the plugin. No wildcard origins,
-  redirects, cookies, WebSocket or iframe fetch are added. Inspect the constructed
-  request with a credential placeholder and the bounded browser-visible response.
+- External Speaker Test is explicitly selected and has no build-time origin.
+  The generic Host grant covers POST on one exact A2A Session RPC URL. Require
+  fresh approval for this URL and allow revocation of saved Inbox grants. Send
+  `message/send` once. Save scoped operation correlation before dispatch. For a
+  nonterminal Task, open `tasks/resubscribe` over POST SSE. Validate the Task,
+  Session, event order and terminal status separately from text fragments.
+  A missing acknowledgement or interrupted stream requires explicit observation
+  with `microcrab/operations/get` or `tasks/get`. Never resend automatically.
+  `microcrab/dialogues/close` closes the reply channel only.
+  The Host retains the bearer until confirmed revocation. Keep credentials out
+  of saved correlations, request previews and browser-visible diagnostics. Do
+  not allow wildcard origins, redirects, cookies, WebSockets or iframe fetch.
+  See [External Speaker Test](README.md#external-speaker-test) for the operator
+  workflow.

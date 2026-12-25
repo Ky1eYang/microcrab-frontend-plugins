@@ -68,7 +68,7 @@
         <p id="availability" class="notice" role="status"></p>
         <form id="request" aria-labelledby="compose-title" method="post" autocomplete="off" novalidate>
           <fieldset id="fields" disabled>
-            <legend class="sr-only" data-copy="inboxRequest"></legend>
+            <legend class="sr-only" data-copy="a2aRequest"></legend>
             <div class="field">
               <label for="message" data-copy="message"></label>
               <textarea id="message" name="message" rows="5" maxlength="8192" required aria-invalid="false" aria-describedby="message-help"></textarea>
@@ -119,9 +119,30 @@
         </div>
         <dl id="receipt-meta" class="receipt-meta" hidden>
           <div id="receipt-operation-row" hidden><dt data-copy="receiptOperation"></dt><dd id="receipt-operation"></dd></div>
-          <div id="receipt-ordinal-row" hidden><dt data-copy="ordinal"></dt><dd id="receipt-ordinal"></dd></div>
           <div id="receipt-http-row" hidden><dt data-copy="http"></dt><dd id="receipt-http"></dd></div>
         </dl>
+        <div id="lookup" class="field" hidden>
+          <label for="observe-id" data-copy="observeLabel"></label>
+          <div class="key-row">
+            <input id="observe-id" maxlength="36" spellcheck="false" autocomplete="off" autocapitalize="none" autocorrect="off" aria-invalid="false" aria-describedby="observe-id-help">
+            <button type="button" id="observe" data-copy="observe"></button>
+          </div>
+          <p id="observe-id-help" class="hint" data-copy="observeHelp"></p>
+          <p id="observe-id-error" class="error" hidden></p>
+        </div>
+        <p id="observation" class="hint" role="status"></p>
+        <section id="reply-stream" aria-labelledby="reply-heading" hidden>
+          <h3 id="reply-heading" data-copy="replyTitle"></h3>
+          <p id="reply-status" role="status"></p>
+          <ol id="reply-chunks"></ol>
+          <p id="reply-truncated" class="hint" data-copy="replyTruncated" hidden></p>
+          <p id="reply-incomplete" class="notice" data-copy="incomplete" hidden></p>
+          <div class="actions">
+            <button type="button" id="snapshot" data-copy="snapshot"></button>
+            <button type="button" id="close" data-copy="close" aria-describedby="close-help"></button>
+          </div>
+          <p id="close-help" class="hint" data-copy="closeHelp"></p>
+        </section>
         <details id="request-details" hidden>
           <summary data-copy="requestDetails"></summary>
           <div class="advanced-body">
@@ -132,12 +153,6 @@
             <pre id="request-body" aria-labelledby="request-body-label" tabindex="0"></pre>
           </div>
         </details>
-        <section id="reply-stream" aria-labelledby="reply-heading" hidden>
-          <h3 id="reply-heading" data-copy="replyTitle"></h3>
-          <p id="reply-status" role="status"></p>
-          <ol id="reply-chunks"></ol>
-          <p id="reply-truncated" class="hint" data-copy="replyTruncated" hidden></p>
-        </section>
         <details id="response-details" hidden>
           <summary data-copy="responseDetails"></summary>
           <div class="advanced-body">

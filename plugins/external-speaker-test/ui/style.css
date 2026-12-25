@@ -25,7 +25,10 @@ h1, h2, label, summary, .result-label { font-weight: 600; }
 .destination { display: grid; gap: .65rem 1.25rem; }
 .destination > div, .receipt-meta > div { min-inline-size: 0; }
 dt, .support, .hint, .error { font-size: 13px; }
-.destination dd, .receipt-meta dd, #operation, #curl { font-family: var(--microcrab-font-mono, monospace); }
+.destination dd, .receipt-meta dd, #operation, #observe-id, #curl { font-family: var(--microcrab-font-mono, monospace); }
+#reply-stream { display: grid; min-inline-size: 0; gap: .55rem; }
+#reply-chunks { margin: 0; padding-inline-start: 1.5rem; white-space: pre-wrap; }
+#reply-chunks:empty, #observation:empty { display: none; }
 .layout {
   display: grid;
   gap: 1.25rem;
@@ -108,6 +111,7 @@ pre {
 .receipt-status[data-kind="pending"] .result-label::before,
 .receipt-status[data-kind="submitting"] .result-label::before,
 #connection-status[data-loading="true"]::before,
+#observation[data-loading="true"]::before,
 #preview-status[data-loading="true"]::before {
   content: "";
   display: inline-block;
@@ -125,6 +129,7 @@ pre {
   .receipt-status[data-kind="pending"] .result-label::before,
   .receipt-status[data-kind="submitting"] .result-label::before,
   #connection-status[data-loading="true"]::before,
+  #observation[data-loading="true"]::before,
   #preview-status[data-loading="true"]::before {
     animation: none;
     border-style: dashed;

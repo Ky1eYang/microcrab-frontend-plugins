@@ -9,7 +9,7 @@ Current examples include:
 - [MCP Bridge](<plugins/mcp-bridge/>) (`mcp-bridge`) connects configured MCP servers to MicroCrab's tool interface.
 - [Output Translator](<plugins/output-translator/>) (`output-translator`) translates settled conversation text and publishes variants for browser display.
 - [Prompt Redactor](<plugins/prompt-redactor/README.md>) (`prompt-redactor`) scans pasted text locally and lets users review and copy a bounded redacted preview.
-- [External Speaker Test](<plugins/external-speaker-test/>) (`external-speaker-test`) is an opt-in visual plugin for preparing and explicitly sending an external-speaker inbox message.
+- [External Speaker Test](<plugins/external-speaker-test/>) (`external-speaker-test`) is an opt-in visual plugin for sending a text message to an authorized Session over A2A and inspecting its replies.
 
 ## Build
 
@@ -51,38 +51,49 @@ asset directories untouched.
 
 ### External Speaker Test
 
-External Speaker Test remains opt-in and disabled by default. Build explicitly
-with `zig build component -Dplugins=external-speaker-test`, or run `zig build
-component` from its package directory. Neither command takes a deployment address.
-This fixture is for testing only, not for production. The destination Session
-must belong to a Project with External Messaging explicitly enabled. Disabling
-External Messaging for that Project suspends inbox ingress and reply observation;
-it does not revoke test credentials.
+External Speaker Test is disabled by default. Use a disposable test Session and
+speaker key. Enable External Messaging on the destination Project, then enable
+the plugin in the browser. Disabling External Messaging suspends ingress and
+reply observation without revoking the credential.
 
-Reply inspection requires a Frontend with generic GET and SSE support on
-explicitly approved resource grants and a Server with dialogue replies. Older
-POST-only Frontends cannot inspect replies. Keep a test Session open. Authorize
-the current Server inbox or an exact external inbox
-URL at runtime. Use HTTPS (loopback HTTP is allowed) with the path
-`/api/v1/sessions/<session-id>/inbox`. At authorization, the existing Host
-stores the test speaker key in browser local storage. It is not returned to the
-plugin. **Explicitly revoke the grant after testing and wait for confirmation:**
-closing the browser, switching Session, or an interrupted request does not
-remove persisted credentials. Use a dedicated disposable key and revoke it at
-the issuing server too if local cleanup is uncertain. The POST and cURL
-inspection use a key placeholder. After an acknowledged POST includes a
-`dialogue_id`, the plugin automatically opens GET on the same exact URL with
-`Accept: text/event-stream` and `X-MicroCrab-Dialogue-Id`. Inbound chunks and
-terminal state are separate from the POST receipt. No automatic reconnect or
-replay of the POST. The Host HTTP deadline applies to this stream; configure a
-longer deadline in the plugin manager for slow turns. Cross-origin sends and
-reads require target-side CORS.
-There is no Webview networking, cookie forwarding, redirect following or
-automatic retry. During testing, wait for each displayed result before taking
-the next action. If rapid interactions trip the production Host's render rate
-limit, reopen the plugin and inspect saved grants before retrying; never assume
-that an unacknowledged revoke deleted the key. For native tests run `zig build
-external-speaker-test-test` or the package's `zig build test`.
+Build with `zig build component -Dplugins=external-speaker-test`. Run native tests
+with `zig build external-speaker-test-test`. The package commands `zig build
+component` and `zig build test` work from `plugins/external-speaker-test`. Neither
+build needs a deployment address.
+
+1. Open a Session. Select its connected Server or paste the exact RPC URL from
+   the destination Session's external speaker settings. The address must use
+   HTTPS or loopback HTTP and end in `/api/v1/a2a/sessions/<session-id>`.
+2. Approve POST access to that exact URL with the test speaker key. An old
+   Inbox grant can only be revoked. The new address needs fresh approval.
+   The Host saves credentials in browser local storage. The webview clears the
+   key field after submission. The request and cURL previews use a placeholder.
+3. Review the draft and send once. The plugin negotiates
+   `urn:microcrab:a2a:external-dialogue:v1` on that same URL. It sends
+   `message/send` with one UUIDv4 as both `Idempotency-Key` and `messageId`.
+   A nonterminal Task opens a read-only `tasks/resubscribe` POST stream.
+   Admission, explicit reply text, stream interruption and terminal reason
+   appear separately. The panel shows at most 8 KiB of reply text.
+4. If the acknowledgement is lost, use **Check operation**. Before sending,
+   the plugin saves the latest operation UUID under the current Server, owner,
+   plugin, open Session and grant incarnation. It stores no draft or key in this
+   record. Reopen the same Session and destination or enter an earlier UUID to
+   call `microcrab/operations/get`. A missing receipt leaves the outcome uncertain.
+   Use **Fetch task** (`tasks/get`) for replies after an interruption. A historical
+   receipt without a task alias still shows its admission state.
+5. **Close replies** calls `microcrab/dialogues/close`. The message stays in the
+   Session and the turn continues. A turn with no explicit reply settles
+   automatically. Check the operation or fetch the task if closure is uncertain.
+   Nothing reconnects or resends automatically.
+6. **Revoke each grant and wait for confirmation after testing.** Leaving the
+   page, switching Sessions or closing the browser keeps saved credentials.
+   Revoke the disposable key at the issuing Server as well.
+
+Webview code has no direct network access. Browser and Wisp v1/v2 transports
+omit login cookies, reject redirects and avoid direct fallback. Direct
+cross-origin Browser requests need target-side CORS, including exposure of
+`X-A2A-Extensions`. The Host HTTP deadline applies to the stream. Configure a
+longer deadline in the plugin manager for slow turns.
 
 ## Stage components for the browser
 

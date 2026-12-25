@@ -28,7 +28,7 @@ const mock = `<script>
 </script>`;
 const origin = "https://connected-test.example:8443";
 const selected = { origin, session: "test_session", host_credentials: true };
-const connectedUrl = `${origin}/api/v1/sessions/${selected.session}/inbox`;
+const connectedUrl = `${origin}/api/v1/a2a/sessions/${selected.session}`;
 const connected = { endpoint: connectedUrl, name: "Connected test inbox", enabled: true };
 const secret = "a".repeat(43);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -38,7 +38,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function usingPage(fn, settings = {}) {
+async function usingPage(fn, settings = { locale: "en-US" }) {
   const page = await browser.newPage(settings);
   try {
     // Playwright's locale override may not reach an opaque-origin srcdoc.
@@ -146,14 +146,14 @@ test("reply projection displays incremental chunks, rejects a stale action, and 
   await click(page, "send");
   const operation = await value(page, "operation");
   const preview = "curl -q --header 'Authorization: Bearer <EXTERNAL_SPEAKER_TOKEN>'";
-  const state = { ...selected, action_id: 2, status: "queued", operation, ordinal: "1", http_status: 202, preview };
-  await project(page, { ...state, reply: { dialogue_id: "0123abcd", status: "waiting", chunks: [] } });
+  const state = { ...selected, action_id: 2, status: "queued", operation, http_status: 200, preview };
+  await project(page, { ...state, reply: { dialogue_id: "0123abcd", status: "submitted", streaming: true, chunks: [] } });
   assert.equal(await locator(page, "reply-stream").isVisible(), true);
   assert.equal(await locator(page, "next-send").getAttribute("aria-disabled"), "true");
   await project(page, { ...state, action_id: 1, reply: { dialogue_id: "87654321", status: "completed", chunks: [] } });
   assert.match(await locator(page, "reply-status").textContent(), /0123abcd/);
   const chunks = [{ index: 0, message: "<b>literal reply</b>" }];
-  await project(page, { ...state, reply: { dialogue_id: "0123abcd", status: "consumed", chunks } });
+  await project(page, { ...state, reply: { dialogue_id: "0123abcd", status: "working", streaming: true, chunks } });
   assert.equal(await locator(page, "reply-chunks").textContent(), "<b>literal reply</b>");
   await expand(page);
   const previewButton = locator(page, "preview");
@@ -163,7 +163,7 @@ test("reply projection displays incremental chunks, rejects a stale action, and 
   await previewButton.click({ force: true });
   assert.deepEqual(await actions(page), beforePreview);
   assert.equal(await value(page, "curl"), preview);
-  await project(page, { ...state, reply: { dialogue_id: "0123abcd", status: "completed", chunks } });
+  await project(page, { ...state, reply: { dialogue_id: "0123abcd", status: "completed", reason: "turn_settled", streaming: false, chunks } });
   assert.equal(await locator(page, "next-send").getAttribute("aria-disabled"), "false");
   assert.equal((await sends(page)).length, 1);
 }));
@@ -187,11 +187,10 @@ test("only a trusted submit sends; pending, queued, consumed and rejected have e
   assert.equal((await sends(page)).length, 1);
   await project(page, { ...selected, action_id: 2, status: "pending", operation });
   assert.equal(await result(page), "pending");
-  await project(page, { ...selected, action_id: 2, status: "queued", operation, ordinal: "18446744073709551615", http_status: 202 });
+  await project(page, { ...selected, action_id: 2, status: "queued", operation, http_status: 200 });
   assert.equal(await result(page), "queued");
   assert.equal(await locator(page, "receipt-operation").textContent(), operation);
-  assert.equal(await locator(page, "receipt-ordinal").textContent(), "18446744073709551615");
-  assert.equal(await locator(page, "receipt-http").textContent(), "202");
+  assert.equal(await locator(page, "receipt-http").textContent(), "200");
   assert.equal(await active(page), "send");
 
   for (const [actionId, status, httpStatus] of [[3, "consumed", 200], [4, "rejected", 403]]) {
@@ -217,14 +216,14 @@ test("unknown outcome is explicit, fenced, and never retried; a timed-out send c
   await project(page, { ...selected, action_id: 2, status: "pending", operation });
   await host.clock.fastForward(310_001);
   assert.equal(await result(page), "outcome_unknown");
-  assert.match(await locator(page, "result").textContent(), /Check the Session.+No automatic retry/);
+  assert.match(await locator(page, "result").textContent(), /Check this operation.+No automatic retry/);
   assert.equal(await locator(page, "send").getAttribute("aria-disabled"), "true");
   await locator(page, "send").press("Enter");
   assert.equal((await sends(page)).length, 1);
   await click(page, "next-send");
   assert.notEqual(await value(page, "operation"), operation);
   assert.equal(await value(page, "token"), "");
-  await project(page, { ...selected, action_id: 2, status: "consumed", operation, ordinal: "10", http_status: 200 });
+  await project(page, { ...selected, action_id: 2, status: "consumed", operation, http_status: 200 });
   assert.equal(await result(page), "consumed");
   assert.equal(await locator(page, "send").getAttribute("aria-disabled"), "false");
   assert.equal((await sends(page)).length, 1);
@@ -245,7 +244,7 @@ test("origin and Session changes retire draft, stale receipts and clipboard feed
   await expand(page);
   await click(page, "preview");
   const operation = await value(page, "operation");
-  await project(page, { ...other, action_id: 2, status: "queued", ordinal: "8", http_status: 202 });
+  await project(page, { ...other, action_id: 2, status: "queued", http_status: 200 });
   assert.equal(await result(page), "idle");
   await project(page, { ...other, action_id: 4, status: "preview", preview: "curl command", preview_operation: operation });
   await page.evaluate(() => { window.deferCopy = true; });
@@ -318,7 +317,7 @@ test("zh-CN at 390px and English at 1440px fit without horizontal scroll", async
   }
 });
 
-const externalUrl = "https://speaker.example:9443/api/v1/sessions/remote_session/inbox";
+const externalUrl = "https://speaker.example:9443/api/v1/a2a/sessions/remote_session";
 const external = { endpoint: externalUrl, name: "Remote test inbox", enabled: true };
 const withConnections = (connections, extra = {}) => ({ ...selected, connections, ...extra });
 
@@ -331,10 +330,12 @@ test("add, authorize, select, revoke and remove exact endpoints through the Host
   await click(page, "add-connection-summary");
   await fill(page, "connection-name", external.name);
   for (const blocked of [
-    "http://speaker.example/api/v1/sessions/target/inbox",
+    "http://speaker.example/api/v1/a2a/sessions/target",
+    "https://speaker.example/api/v1/sessions/target/inbox",
+    `${externalUrl}/.well-known/agent-card.json`,
     `${externalUrl}?token=abc`, `${externalUrl}#`, `${externalUrl}/`,
-    "https://name@speaker.example/api/v1/sessions/target/inbox",
-    "https://speaker.example:443/api/v1/sessions/target/inbox",
+    "https://name@speaker.example/api/v1/a2a/sessions/target",
+    "https://speaker.example:443/api/v1/a2a/sessions/target",
   ]) {
     await fill(page, "endpoint", blocked);
     await click(page, "add-connection");
@@ -383,7 +384,7 @@ test("external POST keeps the local Session fence and renders HTTP receipts as t
   await compose(page, "External draft");
   await expand(page);
   const operation = await value(page, "operation");
-  const body = JSON.stringify({ body: "External draft" });
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 12, method: "message/send", params: { message: { kind: "message", role: "user", messageId: operation, parts: [{ kind: "text", text: "External draft" }] } } });
   const request = { url: externalUrl, method: "POST", headers: { Authorization: "Bearer SHOULD_NOT_RENDER", "Idempotency-Key": operation }, body };
   const preview = "curl -q --header 'Authorization: Bearer <EXTERNAL_SPEAKER_TOKEN>'";
   const projected = { endpoint: externalUrl, request, preview, preview_operation: operation };
@@ -416,7 +417,7 @@ test("external POST keeps the local Session fence and renders HTTP receipts as t
 
 test("uncertain removal never retries or sends and scope changes retire external state", async () => usingPage(async (page, host) => {
   await host.clock.install();
-  const loopback = { endpoint: "http://[::1]:9443/api/v1/sessions/loopback/inbox", name: "Loopback inbox", enabled: false };
+  const loopback = { endpoint: "http://[::1]:9443/api/v1/a2a/sessions/loopback", name: "Loopback inbox", enabled: false };
   await project(page, withConnections([loopback]));
   await project(page, withConnections([loopback], { connection_action_id: 1, connection_status: "ready" }));
   await locator(page, "destination").press("ArrowDown");
@@ -475,7 +476,7 @@ test("connected Host saves only on trusted valid authorization; completion and p
   assert.deepEqual(await sends(page), [{ name: "send", payload: {
     action_id: 124, session: selected.session, operation, message: "Test inbox message",
   } }]);
-  await project(page, { ...selected, action_id: 124, status: "queued", operation, http_status: 202 });
+  await project(page, { ...selected, action_id: 124, status: "queued", operation, http_status: 200 });
   assert.equal(await locator(page, "revoke").isDisabled(), false);
   assert.equal((await actions(page)).length, 3);
   await page.evaluate(() => document.getElementById("revoke").click());
@@ -494,7 +495,7 @@ test("connected Host saves only on trusted valid authorization; completion and p
 
 test("every saved grant is visible for cleanup, including disabled rows", async () => usingPage(async (page) => {
   const all = Array.from({ length: 31 }, (_, i) => ({
-    endpoint: `https://many.example/api/v1/sessions/test_${i}/inbox`, name: `Test ${i}`, enabled: false,
+    endpoint: `https://many.example/api/v1/a2a/sessions/test_${i}`, name: `Test ${i}`, enabled: false,
   }));
   const disabledConnected = { ...connected, enabled: false };
   await loadGrants(page, selected, [...all, disabledConnected]);
@@ -503,4 +504,80 @@ test("every saved grant is visible for cleanup, including disabled rows", async 
   await locator(page, "destination").press("End");
   assert.equal(await value(page, "destination"), all.at(-1).endpoint);
   assert.equal(await locator(page, "revoke").isVisible(), true);
+}));
+
+
+test("recover the grant's last operation, inspect partial replies and resolve uncertain close without replay", async () => usingPage(async (page) => {
+  const operation = "12345678-1234-4234-9234-123456789abc";
+  const grant = { ...connected, last_operation: operation };
+  await loadGrants(page, selected, [grant]);
+  await compose(page, "Keep this draft");
+  const draft = await value(page, "operation");
+  assert.equal(await value(page, "observe-id"), operation);
+  await page.evaluate(() => document.querySelector("#observe").click());
+  assert.equal((await actions(page)).length, 1);
+  await click(page, "observe");
+  const lookup = { session: selected.session, operation, action_id: 2 };
+  assert.deepEqual((await actions(page)).at(-1), { name: "observe", payload: lookup });
+  const reply = { dialogue_id: "4a71b392", status: "working", chunks: [], streaming: false };
+  const state = withConnections([grant], { action_id: 2, query_id: 2, notice: "observed", status: "consumed", operation, reply });
+  await project(page, { ...state, query_id: 1 });
+  assert.equal(await locator(page, "reply-stream").isVisible(), false);
+  await project(page, state);
+  assert.equal(await value(page, "message"), "Keep this draft");
+  assert.equal(await value(page, "operation"), draft);
+  assert.equal(await locator(page, "send").isDisabled(), false);
+  const task = { ...lookup, task_id: reply.dialogue_id };
+  await click(page, "snapshot");
+  assert.deepEqual((await actions(page)).at(-1), { name: "snapshot", payload: { ...task, action_id: 3 } });
+  const partial = { ...state, query_id: 3, notice: "snapshot", reply: { ...reply, chunks: [{ index: 0, message: "Partial" }] } };
+  await project(page, partial);
+  await click(page, "close");
+  assert.deepEqual((await actions(page)).at(-1), { name: "close", payload: { ...task, action_id: 4 } });
+  await project(page, { ...partial, query_id: 4, notice: "close_unknown", close_unknown: true });
+  assert.match(await locator(page, "observation").textContent(), /Closure is uncertain/);
+  assert.equal(await result(page), "consumed");
+  assert.equal(await locator(page, "close").isDisabled(), true);
+  await locator(page, "close").press("Enter");
+  await click(page, "observe");
+  await project(page, { ...partial, query_id: 5, notice: "observed", locale: "zh-CN", reply: { ...partial.reply, status: "failed", reason: "interrupted" } });
+  assert.match(await locator(page, "reply-status").textContent(), /已中断/);
+  assert.equal(await locator(page, "close").isVisible(), false);
+  assert.equal(await locator(page, "reply-chunks").textContent(), "Partial");
+  assert.deepEqual((await actions(page)).map((row) => row.name), ["list", "observe", "snapshot", "close", "observe"]);
+}));
+
+test("an incomplete stream has no implied terminal and a confirmed no-reply task has no synthetic text", async () => usingPage(async (page) => {
+  await loadGrants(page);
+  await compose(page);
+  await click(page, "send");
+  const operation = await value(page, "operation");
+  const reply = { dialogue_id: "4a71b392", status: "working", chunks: [], streaming: false, incomplete: true };
+  const state = { ...selected, action_id: 2, operation, status: "consumed", reply };
+  await project(page, state);
+  assert.equal(await locator(page, "reply-incomplete").isVisible(), true);
+  assert.doesNotMatch(await locator(page, "reply-status").textContent(), /completed|without an explicit reply/i);
+  await click(page, "snapshot");
+  await project(page, { ...state, query_id: 3, notice: "snapshot", reply: { ...reply, incomplete: false, status: "completed", reason: "no_reply_invoked" } });
+  assert.equal(await locator(page, "reply-incomplete").isVisible(), false);
+  assert.match(await locator(page, "reply-status").textContent(), /without an explicit reply/);
+  assert.equal(await locator(page, "reply-chunks").textContent(), "");
+  assert.deepEqual((await actions(page)).map((row) => row.name), ["list", "send", "snapshot"]);
+}));
+
+test("a retired inbox grant permits removal only, even if previously enabled", async () => usingPage(async (page) => {
+  const endpoint = `${origin}/api/v1/sessions/${selected.session}/inbox`;
+  await loadGrants(page, selected, [{ name: "Old inbox", endpoint, enabled: true }]);
+  assert.equal(await locator(page, "connection-endpoint").textContent(), connectedUrl);
+  assert.equal(await locator(page, "authorize").isVisible(), true);
+  await locator(page, "destination").press("End");
+  assert.match(await locator(page, "availability").textContent(), /old inbox grant/);
+  for (const id of ["authorize", "token", "lookup"]) assert.equal(await locator(page, id).isVisible(), false);
+  assert.equal(await locator(page, "send").isDisabled(), true);
+  await click(page, "revoke");
+  assert.deepEqual((await actions(page)).at(-1), { name: "revoke", payload: { endpoint, action_id: 2 } });
+  await acknowledge(page, selected, [], 2);
+  assert.equal(await value(page, "destination"), "");
+  assert.equal(await page.locator("#destination option").count(), 1);
+  assert.deepEqual(await sends(page), []);
 }));

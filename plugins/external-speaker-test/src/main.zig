@@ -6,6 +6,12 @@ const contract = @import("runtime.zig");
 var budget = shared.memory.Budget(16 * 1024 * 1024, false){ .parent = std.heap.wasm_allocator };
 const allocator = budget.allocator();
 const Host = struct {
+    pub fn read(key: []const u8) ?[]const u8 {
+        return shared.host.storage.read(key);
+    }
+    pub fn persist(key: []const u8, value: []const u8) ?u32 {
+        return requestId(shared.host.storage.write(key, value));
+    }
     pub fn net(wire: []const u8) ?u32 {
         return requestId(shared.host.net.send("http", wire));
     }
@@ -34,8 +40,8 @@ export fn manifest() *const shared.abi.AbiManifest {
     plugin_manifest = shared.abi.manifestInit(
         "microcrab.external-speaker-test",
         "External Speaker Test",
-        "0.4.3",
-        "Test speaker messages and replies in authorized Session inboxes. Requires External Messaging to be explicitly enabled for the destination Project. Not for production.",
+        "0.6.20",
+        "Test A2A messages and replies with authorized Sessions. Requires External Messaging to be explicitly enabled for the destination Project. Not for production.",
         &targets,
         &.{},
     );
@@ -63,12 +69,15 @@ export fn @"on-action"(np: [*]const u8, n: usize, pp: [*]const u8, p: usize, vp:
     const ctx = contract.parse(a, cp[0..c], contract.max_context) catch return string_slot.setStatic(contract.unchanged);
     const payload = contract.parse(a, pp[0..p], contract.max_action) catch return failedAction();
     const changed = runtime.action(a, np[0..n], payload, ctx) catch return failedAction();
-    return string_slot.setStatic(if (changed and runtime.actionNeedsRender(np[0..n], ctx)) contract.rerender else contract.unchanged);
+    if (!changed or !runtime.actionNeedsProjection(np[0..n], ctx)) return string_slot.setStatic(contract.unchanged);
+    return publish(a, ctx) catch failedAction();
 }
 fn failedAction() *const shared.abi.AbiString {
     return string_slot.setStatic("{\"schema_version\":1,\"error\":\"External Speaker action could not be processed\"}");
 }
-export fn @"cabi_post_on-action"(_: *const shared.abi.AbiString) void {}
+export fn @"cabi_post_on-action"(_: *const shared.abi.AbiString) void {
+    string_slot.release();
+}
 
 export fn @"on-phase"(np: [*]const u8, n: usize, pp: [*]const u8, p: usize, vp: [*]const u8, v: usize, cp: [*]const u8, c: usize) *const shared.abi.AbiString {
     defer allocator.free(np[0..n]);
@@ -82,28 +91,50 @@ export fn @"on-phase"(np: [*]const u8, n: usize, pp: [*]const u8, p: usize, vp: 
     const ctx = contract.parse(a, cp[0..c], contract.max_context) catch return string_slot.setStatic(contract.unchanged);
     const payload = contract.parse(a, pp[0..p], contract.max_completion) catch .null;
     const changed = if (payload == .null) runtime.unreadableCompletion(ctx) else runtime.complete(a, payload, ctx);
-    return string_slot.setStatic(if (changed) contract.rerender else contract.unchanged);
+    if (!changed) return string_slot.setStatic(contract.unchanged);
+    return publish(a, ctx) catch failedAction();
 }
-export fn @"cabi_post_on-phase"(_: *const shared.abi.AbiString) void {}
+export fn @"cabi_post_on-phase"(_: *const shared.abi.AbiString) void {
+    string_slot.release();
+}
 
 export fn @"render-view"(target: u32, vp: [*]const u8, v: usize, cp: [*]const u8, c: usize) *const shared.abi.AbiViewOutput {
     defer allocator.free(vp[0..v]);
     defer allocator.free(cp[0..c]);
     view_slot.release();
     if (target != 0 and target != 1) return view_slot.set(.native_json, "null", null, null);
-    const envelope = render(cp[0..c]) catch {
-        return view_slot.set(.native_json, "null", null, "External Speaker view is unavailable");
-    };
-    return view_slot.setOwned(.webview_html, envelope, null);
+    return render(cp[0..c]) catch view_slot.set(.native_json, "null", null, "External Speaker view is unavailable");
 }
-fn render(source: []const u8) ![]const u8 {
+
+// A burst of SSE frames updates the mounted document without a structural
+// rerender. Each target sees only its own scope-checked projection.
+fn encodePatch(comptime result: bool, patch: anytype) ![]const u8 {
+    if (result) return std.json.stringifyAlloc(allocator, .{ .schema_version = 1, .vars_patch = patch }, .{});
+    return std.json.stringifyAlloc(allocator, patch, .{});
+}
+fn patchFor(comptime result: bool, a: std.mem.Allocator, ctx: std.json.Value) ![]const u8 {
+    const projection = try runtime.projection(a, ctx);
+    return switch (contract.surface(ctx) orelse return error.InvalidSurface) {
+        .sidebar => encodePatch(result, .{ .sidebar = projection }),
+        .@"expanded-page" => encodePatch(result, .{ .expanded = projection }),
+    };
+}
+fn publish(a: std.mem.Allocator, ctx: std.json.Value) !*const shared.abi.AbiString {
+    return string_slot.setOwned(try patchFor(true, a, ctx));
+}
+fn render(source: []const u8) !*const shared.abi.AbiViewOutput {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const ctx = try contract.parse(a, source, contract.max_context);
-    const projection = try runtime.projection(a, ctx);
-    const json = try std.json.stringifyAlloc(a, projection, .{});
-    return shared.json.createEnvelope(allocator, assets.panel_html, json);
+    const ref = switch (contract.surface(ctx) orelse return error.InvalidSurface) {
+        .sidebar => "{\"$ref\":\"sidebar\"}",
+        .@"expanded-page" => "{\"$ref\":\"expanded\"}",
+    };
+    const patch = try patchFor(false, a, ctx);
+    errdefer allocator.free(patch);
+    const envelope = try shared.json.createEnvelope(allocator, assets.panel_html, ref);
+    return view_slot.setOwned(.webview_html, envelope, patch);
 }
 export fn @"cabi_post_render-view"(_: *const shared.abi.AbiViewOutput) void {
     view_slot.release();
