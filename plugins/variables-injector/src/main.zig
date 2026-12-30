@@ -43,7 +43,7 @@ fn failure(err: anyerror) *const shared.abi.AbiString {
 
 export fn init(ctx_ptr: [*]const u8, ctx_len: usize) *const shared.abi.AbiString {
     defer allocator.free(ctx_ptr[0..ctx_len]);
-    StateManager.initFromContext(ctx_ptr[0..ctx_len]) catch |err| return failure(err);
+    StateManager.updateContext(ctx_ptr[0..ctx_len]) catch |err| return failure(err);
     const state = StateManager.buildViewStateJson(allocator) catch |err| return failure(err);
     defer allocator.free(state);
     return pluginResult(state);
@@ -93,16 +93,6 @@ export fn @"cabi_post_render-view"(_: *const shared.abi.AbiViewOutput) void {
     view_slot.release();
 }
 
-fn allowsActions(ctx: []const u8) !bool {
-    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, ctx, .{});
-    defer parsed.deinit();
-    if (parsed.value != .object) return error.InvalidContext;
-    const surface = parsed.value.object.get("surface") orelse return false;
-    if (surface != .object) return false;
-    const target = surface.object.get("target") orelse return false;
-    return target == .string and (std.mem.eql(u8, target.string, "sidebar") or std.mem.eql(u8, target.string, "expanded-page"));
-}
-
 export fn @"on-action"(action_ptr: [*]const u8, action_len: usize, payload_ptr: [*]const u8, payload_len: usize, vars_ptr: [*]const u8, vars_len: usize, ctx_ptr: [*]const u8, ctx_len: usize) *const shared.abi.AbiString {
     defer allocator.free(action_ptr[0..action_len]);
     defer allocator.free(payload_ptr[0..payload_len]);
@@ -110,8 +100,7 @@ export fn @"on-action"(action_ptr: [*]const u8, action_len: usize, payload_ptr: 
     defer allocator.free(ctx_ptr[0..ctx_len]);
     const ctx = ctx_ptr[0..ctx_len];
     StateManager.updateContext(ctx) catch |err| return failure(err);
-    const allowed = allowsActions(ctx) catch |err| return failure(err);
-    if (!allowed or !StateManager.hasSession()) return pluginResult("{}");
+    if (!StateManager.writableSurface()) return pluginResult("{}");
     const patch = StateManager.handleAction(action_ptr[0..action_len], payload_ptr[0..payload_len]) catch |err| return failure(err);
     // StateManager returns the static empty object for ignored events; all
     // nonempty projections are owned allocations copied by pluginResult.

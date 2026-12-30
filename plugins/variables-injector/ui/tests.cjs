@@ -64,8 +64,8 @@ test("saved checkpoints remain read-only even with stale editable descriptors", 
 });
 
 const client = { visibility: "visible", owner: "client", persistence: "persisted" };
-for (const blocked of [{ owner: "runtime" }, { owner: "agent" }, { visibility: "secret" }, { visibility: "invisible" }]) {
-  test("only visible Client-owned values enter the list and search " + JSON.stringify(blocked), () => {
+for (const blocked of [{ owner: "runtime" }, { visibility: "secret" }, { visibility: "invisible" }]) {
+  test("only visible permitted values enter the list and search " + JSON.stringify(blocked), () => {
     const ui = surface();
     const values = { allowed: 1 };
     Object.defineProperty(values, "other", { enumerable: true, get() { throw Error("forbidden value read"); } });
@@ -78,6 +78,22 @@ for (const blocked of [{ owner: "runtime" }, { owner: "agent" }, { visibility: "
     assert.deepEqual(ui.actions, []);
   });
 }
+test("descriptor-permitted visible Agent variables are editable and deletable while read-only Agent rows stay hidden", () => {
+  const ui = surface();
+  const agentMeta = { visibility: "visible", owner: "agent", persistence: "persisted" };
+  ui.update({
+    values: { agent_rw: 42, agent_ro: 99 },
+    metadata: { agent_rw: agentMeta, agent_ro: agentMeta },
+    descriptors: {
+      agent_rw: editable,
+      agent_ro: { kind: "custom", editable: false, deletable: false }
+    }
+  });
+  assert.ok(ui.button(".op-edit", "agent_rw"));
+  assert.ok(ui.button(".op-del", "agent_rw"));
+  assert.equal(ui.button(".op-edit", "agent_ro"), undefined);
+  assert.equal(ui.button(".op-del", "agent_ro"), undefined);
+});
 test("a draft retains its opening witness when inspection advances", () => {
   const ui = surface();
   ui.update({ values: { field: 1 }, metadata: { field: client }, descriptors: { field: editable } });

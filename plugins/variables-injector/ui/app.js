@@ -12,7 +12,7 @@
     searchPlaceholder: () => isZh() ? "搜索字段名或值..." : "Search key or value...",
     fieldsCount: (total, ro) => isZh() ? `共 ${total} 个字段 (${ro} 个只读)` : `${total} fields (${ro} read-only)`,
     loading: () => isZh() ? "正在读取变量…" : "Loading variables…",
-    empty: () => isZh() ? "还没有客户端变量" : "No client variables yet",
+    empty: () => isZh() ? "还没有可编辑的变量" : "No editable variables yet",
     noMatches: (q) => isZh() ? `未找到匹配 "${q}" 的变量` : `No variables match "${q}"`,
     clearSearch: () => isZh() ? "清空筛选" : "Clear Filter",
     refresh: () => isZh() ? "刷新" : "Refresh",
@@ -65,8 +65,12 @@
   const saved = () => Boolean(state.witness?.checkpoint_id);
 
   function eligible(key) {
-    return Object.hasOwn(state.values, key) && state.metadata?.[key]?.owner === "client" &&
-      state.metadata[key].visibility === "visible" && state.descriptors?.[key]?.kind === "custom";
+    if (!Object.hasOwn(state.values, key)) return false;
+    const meta = state.metadata?.[key];
+    const desc = state.descriptors?.[key];
+    if (meta?.visibility !== "visible" || desc?.kind !== "custom") return false;
+    if (meta.owner === "client") return true;
+    return meta.owner === "agent" && (desc.editable === true || desc.deletable === true);
   }
   function canEdit(key) {
     return !saved() && eligible(key) && state.descriptors[key].editable === true;
@@ -167,7 +171,7 @@
       const deletable = canDelete(key) && !busy();
       const valFormatted = typeof val === "object" ? JSON.stringify(val, null, 2) : String(val);
       const type = val === null ? "null" : Array.isArray(val) ? "array" : typeof val;
-      const isPersisted = Boolean(meta.persistence === "persisted");
+      const isPersisted = meta.persistence === "persisted";
 
       const editTitle = i18n.editTitle(editable);
       const deleteTitle = i18n.deleteTitle(deletable);
@@ -187,7 +191,7 @@
           <div class="val-preview">${escapeHtml(valFormatted)}</div>
           <div class="card-footer">
             <div style="font-size:11px;color:var(--text-sub);">
-              ${isZh() ? "客户端变量" : "Client-owned"}
+              ${meta.owner === "agent" ? (isZh() ? "Agent 变量" : "Agent-owned") : (isZh() ? "客户端变量" : "Client-owned")}
             </div>
             <div class="action-buttons">
               <button
@@ -240,27 +244,16 @@
     draftOperation = submittedOperation;
     isCreatingNew = isNew;
     activeEditKey = key;
-    el.modalAlert.textContent = "";
 
     if (isNew) {
       el.modalTitle.textContent = i18n.newField();
       el.modalKey.value = "";
-      el.modalKey.disabled = false;
       el.modalVal.value = "{\n  \"example\": true\n}";
-      el.btnModalSave.disabled = false;
     } else {
       el.modalTitle.textContent = `${isZh() ? "编辑" : "Edit"}: ${displayKey(key)}`;
       el.modalKey.value = displayKey(key);
-      el.modalKey.disabled = true;
       const val = state.values[key];
       el.modalVal.value = JSON.stringify(val, null, 2);
-
-      if (!canEdit(key)) {
-        el.modalAlert.textContent = i18n.cannotEditReadOnly();
-        el.btnModalSave.disabled = true;
-      } else {
-        el.btnModalSave.disabled = false;
-      }
     }
 
     if (draft) {
@@ -427,7 +420,6 @@
           draftOperation = submittedOperation;
         }
         if (!state.limited && activeEditKey && !isCreatingNew && !eligible(activeEditKey)) {
-          el.modalVal.value = "";
           closeEditModal();
         }
         if (previousSession && previousSession !== state.session_id) {

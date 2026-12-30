@@ -69,8 +69,13 @@ fn validUuid(id: []const u8) bool {
 }
 fn owned(metadata: Value, descriptors: Value, key: []const u8) bool {
     const meta = field(metadata, key);
-    return equals(field(meta, "owner"), "client") and equals(field(meta, "visibility"), "visible") and
-        equals(field(field(descriptors, key), "kind"), "custom");
+    const desc = field(descriptors, key);
+    if (!equals(field(meta, "visibility"), "visible") or !equals(field(desc, "kind"), "custom")) {
+        return false;
+    }
+    if (equals(field(meta, "owner"), "client")) return true;
+    return equals(field(meta, "owner"), "agent") and
+        (truth(field(desc, "editable")) or truth(field(desc, "deletable")));
 }
 fn permitted(values: Value, metadata: Value, descriptors: Value, key: []const u8, deleting: bool) bool {
     if (values != .object or !values.object.contains(key) or !owned(metadata, descriptors, key)) return false;
@@ -166,10 +171,6 @@ pub const StateManager = struct {
 
     pub var global: StateManager = .{};
 
-    pub fn initFromContext(ctx_json: []const u8) !void {
-        try updateContext(ctx_json);
-    }
-
     pub fn updateContext(ctx_json: []const u8) !void {
         updateContextInner(ctx_json) catch |err| {
             clear(&global.session_id);
@@ -225,7 +226,7 @@ pub const StateManager = struct {
     pub fn hasSession() bool {
         return global.session_id.len > 0;
     }
-    fn writableSurface() bool {
+    pub fn writableSurface() bool {
         return hasSession() and (std.mem.eql(u8, global.target, "sidebar") or std.mem.eql(u8, global.target, "expanded-page"));
     }
     pub fn surfaceGeneration() i64 {
@@ -292,7 +293,7 @@ pub const StateManager = struct {
             try refresh();
         } else if (std.mem.eql(u8, action, "save-json") or std.mem.eql(u8, action, "delete-field")) {
             try mutate(parsed.value, std.mem.eql(u8, action, "delete-field"));
-        } else if (std.mem.eql(u8, action, "observe-operation") or std.mem.eql(u8, action, "observe-json")) {
+        } else if (std.mem.eql(u8, action, "observe-operation")) {
             try observe();
         } else if (std.mem.eql(u8, action, "restore-draft")) {
             // Send the text separately. The combined snapshot and draft can
@@ -611,25 +612,27 @@ test "UUIDs require complete hex identity and never synthesize a fallback" {
     try std.testing.expect(!validUuid("00000000-0000-0000-0000-000000000000"));
 }
 
-test "only ordinary Client rows are projected and every occupied name blocks creation" {
+test "ordinary Client and descriptor-permitted Agent rows are projected while protected names remain blocked" {
     const a = std.testing.allocator;
     var parsed = try parseWithAllocator(a,
-        \\{"values":{"mine":null,"agent":7,"internal":2,"base":3,"ambiguous":1,"hidden":"forbidden"},
-        \\ "metadata":{"mine":{"visibility":"visible","owner":"client"},"agent":{"visibility":"visible","owner":"agent"},"internal":{"visibility":"visible","owner":"runtime"},"hidden":{"owner":"client","visibility":"invisible"},"omitted":{"visibility":"secret","owner":"client"}},
-        \\ "descriptors":{"mine":{"kind":"custom","editable":true,"deletable":false},"agent":{"kind":"custom","editable":true},"internal":{"kind":"custom"},"base":{"kind":"framework"},"hidden":{"kind":"custom"},"reserved":{"kind":"framework"}}}
+        \\{"values":{"mine":null,"agent":7,"agent_ro":9,"internal":2,"base":3,"ambiguous":1,"hidden":"forbidden"},
+        \\ "metadata":{"mine":{"visibility":"visible","owner":"client"},"agent":{"visibility":"visible","owner":"agent"},"agent_ro":{"visibility":"visible","owner":"agent"},"internal":{"visibility":"visible","owner":"runtime"},"hidden":{"owner":"client","visibility":"invisible"},"omitted":{"visibility":"secret","owner":"client"}},
+        \\ "descriptors":{"mine":{"kind":"custom","editable":true,"deletable":false},"agent":{"kind":"custom","editable":true,"deletable":true},"agent_ro":{"kind":"custom","editable":false,"deletable":false},"internal":{"kind":"custom"},"base":{"kind":"framework"},"hidden":{"kind":"custom"},"reserved":{"kind":"framework"}}}
     );
     defer parsed.deinit();
     const view = try project(parsed.arena.allocator(), parsed.value);
     const v = field(view, "values");
     const m = field(view, "metadata");
     const d = field(view, "descriptors");
-    try std.testing.expectEqual(@as(usize, 1), v.object.count());
-    try std.testing.expectEqual(@as(usize, 1), m.object.count());
-    try std.testing.expectEqual(@as(usize, 1), d.object.count());
+    try std.testing.expectEqual(@as(usize, 2), v.object.count());
+    try std.testing.expectEqual(@as(usize, 2), m.object.count());
+    try std.testing.expectEqual(@as(usize, 2), d.object.count());
     try std.testing.expect(permitted(v, m, d, "mine", false));
     try std.testing.expect(!permitted(v, m, d, "mine", true));
+    try std.testing.expect(permitted(v, m, d, "agent", false));
+    try std.testing.expect(permitted(v, m, d, "agent", true));
     const names = field(view, "names").object;
-    for ([_][]const u8{ "agent", "internal", "base", "ambiguous", "hidden", "omitted", "reserved" }) |key| {
+    for ([_][]const u8{ "agent_ro", "internal", "base", "ambiguous", "hidden", "omitted", "reserved" }) |key| {
         try std.testing.expect(names.contains(key));
         try std.testing.expect(!permitted(field(parsed.value, "values"), field(parsed.value, "metadata"), field(parsed.value, "descriptors"), key, false));
         try std.testing.expect(!permitted(v, m, d, key, true));
