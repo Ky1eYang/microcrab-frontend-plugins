@@ -1,8 +1,9 @@
 const std = @import("std");
 const shared = @import("shared");
+const tt = shared.tool_tree;
 const j = @import("json_helpers.zig");
 const engine_module = @import("runtime.zig");
-const Engine = engine_module.Runtime(shared.host);
+const Engine = engine_module.Runtime(shared.host.v0_4_1);
 const allocator = shared.abi.allocator;
 const assets = @import("ui_assets");
 
@@ -16,7 +17,7 @@ fn runtime() !*Engine {
     return &engine.?;
 }
 const targets = [_]u8{ 0, 4 };
-const description = "Multi-server MCP tools. List or describe tools, then call with pin and arguments. Expired references require describe again; never retry uncertain effects.";
+const description = "Multi-server MCP tools. Browse, describe, and call authorized MCP tools; expired references require describe again; never retry uncertain effects.";
 var manifest_buffer: shared.abi.AbiManifest = undefined;
 export fn manifest() *const shared.abi.AbiManifest {
     manifest_buffer = shared.abi.manifestInit("microcrab.mcp-bridge", "MCP bridge", engine_module.guest_version, description, &targets, &.{});
@@ -26,6 +27,8 @@ export fn cabi_post_manifest(_: *const shared.abi.AbiManifest) void {}
 
 var string_slot = shared.abi.OwnedStringSlot(allocator){};
 var view_slot = shared.abi.OwnedViewSlot(allocator){};
+var step_slot = tt.OwnedStepSlot(allocator){};
+var cancel_slot = tt.OwnedOptionStringSlot(allocator){};
 
 fn failure(err: anyerror) *const shared.abi.AbiString {
     const source = std.fmt.allocPrint(allocator, "{{\"schema_version\":1,\"error\":\"{s}\"}}", .{@errorName(err)}) catch @trap();
@@ -126,4 +129,117 @@ export fn @"render-view"(target: u32, vars_ptr: [*]const u8, vars_len: usize, ct
 }
 export fn @"cabi_post_render-view"(_: *const shared.abi.AbiViewOutput) void {
     view_slot.release();
+}
+
+// Typed `tool-tree@0.4.1` exports sharing the same Runtime, grants, and slots.
+export fn @"microcrab:client-plugin/tool-tree@0.4.1#start"(
+    disc: u32,
+    p0: u32,
+    p1: u32,
+    p2: u32,
+    p3: u32,
+    p4: u32,
+    p5: u32,
+    ctx_ptr: [*]const u8,
+    ctx_len: usize,
+) *const tt.AbiStep {
+    defer allocator.free(ctx_ptr[0..ctx_len]);
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ctx_source = ctx_ptr[0..ctx_len];
+    const identity_json = tt.extractIdentityJson(a, ctx_source) catch
+        return step_slot.setFailure("{}", "missing_identity", "missing tool_invocation", .not_dispatched);
+    const req = tt.decodeStartRequest(a, allocator, disc, p0, p1, p2, p3, p4, p5) catch |err|
+        return step_slot.setFailure(identity_json, @errorName(err), "invalid tool-tree start request", .not_dispatched);
+    const ctx = j.parse(a, ctx_source) catch |err|
+        return step_slot.setFailure(identity_json, @errorName(err), "invalid tool-tree context", .not_dispatched);
+    const instance = runtime() catch |err|
+        return step_slot.setFailure(identity_json, @errorName(err), "MCP runtime init failed", .not_dispatched);
+    const step = instance.treeStart(a, req, identity_json, ctx) catch |err|
+        return step_slot.setFailure(identity_json, @errorName(err), "MCP tool-tree start failed", .not_dispatched);
+    return step_slot.setStep(step) catch |err|
+        step_slot.setFailure(identity_json, @errorName(err), "MCP step encoding failed", .not_dispatched);
+}
+export fn @"cabi_post_microcrab:client-plugin/tool-tree@0.4.1#start"(_: *const tt.AbiStep) void {
+    step_slot.release();
+}
+
+export fn @"microcrab:client-plugin/tool-tree@0.4.1#resume"(
+    request_id: u32,
+    terminal: u32,
+    is_err: u32,
+    resp_ptr: u32,
+    resp_len: u32,
+    ctx_ptr: [*]const u8,
+    ctx_len: usize,
+) *const tt.AbiStep {
+    defer allocator.free(ctx_ptr[0..ctx_len]);
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ctx_source = ctx_ptr[0..ctx_len];
+    const identity_json = tt.extractIdentityJson(a, ctx_source) catch
+        return step_slot.setFailure("{}", "missing_identity", "missing tool_invocation", .unknown);
+    const ev = tt.decodeHostEvent(a, allocator, request_id, terminal, is_err, resp_ptr, resp_len) catch |err|
+        return step_slot.setFailure(identity_json, @errorName(err), "invalid tool-tree host event", .unknown);
+    const ctx = j.parse(a, ctx_source) catch |err|
+        return step_slot.setFailure(identity_json, @errorName(err), "invalid tool-tree context", .unknown);
+    const instance = runtime() catch |err|
+        return step_slot.setFailure(identity_json, @errorName(err), "MCP runtime init failed", .unknown);
+    const step = instance.treeResume(a, ev, identity_json, ctx) catch |err|
+        return step_slot.setFailure(identity_json, @errorName(err), "MCP tool-tree resume failed", .unknown);
+    return step_slot.setStep(step) catch |err|
+        step_slot.setFailure(identity_json, @errorName(err), "MCP step encoding failed", .unknown);
+}
+export fn @"cabi_post_microcrab:client-plugin/tool-tree@0.4.1#resume"(_: *const tt.AbiStep) void {
+    step_slot.release();
+}
+
+export fn @"microcrab:client-plugin/tool-tree@0.4.1#execute"(
+    at_ptr: u32,
+    at_len: u32,
+    args_ptr: u32,
+    args_len: u32,
+    ctx_ptr: [*]const u8,
+    ctx_len: usize,
+) *const tt.AbiStep {
+    defer allocator.free(ctx_ptr[0..ctx_len]);
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ctx_source = ctx_ptr[0..ctx_len];
+    const identity_json = tt.extractIdentityJson(a, ctx_source) catch
+        return step_slot.setFailure("{}", "missing_identity", "missing tool_invocation", .not_dispatched);
+    const exec = tt.decodeExecution(a, allocator, at_ptr, at_len, args_ptr, args_len) catch |err|
+        return step_slot.setFailure(identity_json, @errorName(err), "invalid tool-tree execution", .not_dispatched);
+    const ctx = j.parse(a, ctx_source) catch |err|
+        return step_slot.setFailure(identity_json, @errorName(err), "invalid tool-tree context", .not_dispatched);
+    const instance = runtime() catch |err|
+        return step_slot.setFailure(identity_json, @errorName(err), "MCP runtime init failed", .not_dispatched);
+    const step = instance.treeExecute(a, exec, identity_json, ctx) catch |err|
+        return step_slot.setFailure(identity_json, @errorName(err), "MCP tool-tree execute failed", .not_dispatched);
+    return step_slot.setStep(step) catch |err|
+        step_slot.setFailure(identity_json, @errorName(err), "MCP step encoding failed", .not_dispatched);
+}
+export fn @"cabi_post_microcrab:client-plugin/tool-tree@0.4.1#execute"(_: *const tt.AbiStep) void {
+    step_slot.release();
+}
+
+export fn @"microcrab:client-plugin/tool-tree@0.4.1#cancel"(
+    ctx_ptr: [*]const u8,
+    ctx_len: usize,
+) *const tt.AbiOptionString {
+    defer allocator.free(ctx_ptr[0..ctx_len]);
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ctx = j.parse(a, ctx_ptr[0..ctx_len]) catch return cancel_slot.setNone();
+    const instance = runtime() catch return cancel_slot.setNone();
+    const patch = instance.treeCancel(a, ctx) catch return cancel_slot.setNone();
+    if (patch) |p| return cancel_slot.setOwned(p) catch cancel_slot.setNone();
+    return cancel_slot.setNone();
+}
+export fn @"cabi_post_microcrab:client-plugin/tool-tree@0.4.1#cancel"(_: *const tt.AbiOptionString) void {
+    cancel_slot.release();
 }

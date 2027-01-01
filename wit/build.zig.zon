@@ -1,6 +1,6 @@
 .{
     .name = "microcrab-frontend-plugin-wit",
-    .version = "0.6.19",
+    .version = "0.6.20",
     .minimum_zig_version = "0.13.0",
     .paths = .{ "build.zig.zon", "client-plugin.wit" },
 }

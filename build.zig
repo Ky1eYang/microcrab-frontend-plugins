@@ -58,7 +58,7 @@ pub fn build(b: *std.Build) void {
     installer_test.dependOn(&installer.step);
     installer_test.dependOn(&b.addRunArtifact(installer_tests).step);
     const shared_test = b.step("shared-test", "Run shared ABI, allocator, and JSON helper tests");
-    for ([_][]const u8{ "shared/src/memory.zig", "shared/src/json.zig", "shared/src/abi.zig" }) |src_path| {
+    for ([_][]const u8{ "shared/src/memory.zig", "shared/src/json.zig", "shared/src/abi.zig", "shared/src/tool_tree.zig" }) |src_path| {
         const t = b.addTest(.{
             .root_source_file = b.path(src_path),
             .target = b.host,
@@ -68,6 +68,45 @@ pub fn build(b: *std.Build) void {
     }
     tests.dependOn(shared_test);
     tests.dependOn(installer_test);
+
+    const fixture_step = b.step("tool-tree-fixtures", "Build and validate test-only ABI 0.4.1 tool-tree fixture Components");
+    const fixture_defs = [_]struct { stem: []const u8, world: []const u8, source: []const u8, wit_override: ?[]const u8 = null }{
+        .{ .stem = "local-tool-tree", .world = "local-tool-tree", .source = "fixtures/local-tool-tree/main.zig" },
+        .{ .stem = "network-tool-tree", .world = "network-tool-tree", .source = "fixtures/network-tool-tree/main.zig" },
+        .{ .stem = "dual-network-tool-tree", .world = "dual-network-tool-tree", .source = "fixtures/dual-network-tool-tree/main.zig" },
+        .{ .stem = "bad-sig-tool-tree", .world = "bad-sig-tool-tree", .source = "fixtures/bad-sig-tool-tree/main.zig", .wit_override = "fixtures/bad-sig-tool-tree/bad.wit" },
+    };
+    for (fixture_defs) |def| {
+        const wasm = b.addExecutable(.{
+            .name = def.stem,
+            .root_source_file = b.path(def.source),
+            .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
+            .optimize = context.optimize,
+        });
+        wasm.entry = .disabled;
+        wasm.rdynamic = true;
+        wasm.root_module.addImport("shared", context.shared);
+        const embed = b.addSystemCommand(&.{ "wasm-tools", "component", "embed" });
+        embed.addFileArg(if (def.wit_override) |w| b.path(w) else context.wit);
+        embed.addArgs(&.{ "-w", def.world });
+        embed.addFileArg(wasm.getEmittedBin());
+        embed.addArg("-o");
+        const embedded = embed.addOutputFileArg(b.fmt("{s}.embedded.wasm", .{def.stem}));
+        const componentize = b.addSystemCommand(&.{ "wasm-tools", "component", "new" });
+        componentize.addFileArg(embedded);
+        componentize.addArg("-o");
+        const component_out = componentize.addOutputFileArg(b.fmt("{s}.component.wasm", .{def.stem}));
+        const validate = b.addSystemCommand(&.{ "wasm-tools", "validate" });
+        validate.addFileArg(component_out);
+        const wit_check = b.addSystemCommand(&.{ "wasm-tools", "component", "wit" });
+        wit_check.addFileArg(component_out);
+        wit_check.addArg("-o");
+        _ = wit_check.addOutputFileArg(b.fmt("{s}.wit", .{def.stem}));
+        const install_fix = b.addInstallFileWithDir(component_out, .bin, b.fmt("{s}.component.wasm", .{def.stem}));
+        install_fix.step.dependOn(&validate.step);
+        install_fix.step.dependOn(&wit_check.step);
+        fixture_step.dependOn(&install_fix.step);
+    }
 
     helpers.addFrontendInstall(b, installer, "install-frontend", selected, install_directory);
     for (plugins) |plugin| {

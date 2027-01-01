@@ -89,7 +89,7 @@ fn fromInitialize(engine: *Engine, a: A, ctx: V) !void {
     try std.testing.expectEqualStrings("initialize", try MockHost.method(a));
     const initialize = try j.parse(a, MockHost.last().payload);
     const body = try j.parse(a, j.text(j.get(initialize, "body")) orelse return error.NoHttpBody);
-    try std.testing.expect(j.is(j.get(j.get(j.get(body, "params"), "clientInfo"), "version"), "0.4.1"));
+    try std.testing.expect(j.is(j.get(j.get(j.get(body, "params"), "clientInfo"), "version"), "0.4.2"));
     _ = try deliver(engine, a, ctx, try rpcResponse(a, try j.parse(a, "{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"serverInfo\":{\"name\":\"test\"}}")));
     try std.testing.expectEqualStrings("notifications/initialized", try MockHost.method(a));
     const notification = try j.parse(a, MockHost.last().payload);
@@ -637,4 +637,199 @@ test "runtime configuration credentials remain transient and are absent from pro
     const before = MockHost.requests.items.len;
     _ = try engine.action(a, "save-config", config, ctx);
     try std.testing.expectEqual(before, MockHost.requests.items.len);
+}
+
+fn treeCtx(a: A, invocation: []const u8) !struct { ctx: V, id_json: []const u8 } {
+    const ctx = try context(a, invocation);
+    const id_json = try j.stringify(a, j.get(ctx, "tool_invocation"));
+    return .{ .ctx = ctx, .id_json = id_json };
+}
+
+fn treeHttpCount() usize {
+    var count: usize = 0;
+    for (MockHost.requests.items) |r| {
+        if (r.channel == .net and std.mem.eql(u8, r.kind, "http")) count += 1;
+    }
+    return count;
+}
+
+fn treeDeliver(engine: *Engine, a: A, id_json: []const u8, ctx: V, value: V) !@import("shared").tool_tree.Step {
+    const encoded = try j.stringify(a, value);
+    return engine.treeResume(a, .{
+        .request_id = MockHost.last().id,
+        .terminal = true,
+        .response = .{ .ok = encoded },
+    }, id_json, ctx);
+}
+
+fn treeToCatalog(engine: *Engine, a: A, id_json: []const u8, ctx: V) !void {
+    const s1 = try treeDeliver(engine, a, id_json, ctx, try resources(a));
+    try std.testing.expect(s1.state == .pending);
+    try std.testing.expectEqualStrings("initialize", try MockHost.method(a));
+    const s2 = try treeDeliver(engine, a, id_json, ctx, try rpcResponse(a, try j.parse(a, "{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"serverInfo\":{\"name\":\"test\"}}")));
+    try std.testing.expect(s2.state == .pending);
+    try std.testing.expectEqualStrings("notifications/initialized", try MockHost.method(a));
+    const s3 = try treeDeliver(engine, a, id_json, ctx, try j.parse(a, "{\"status\":202,\"headers\":{},\"body\":\"\"}"));
+    try std.testing.expect(s3.state == .pending);
+    try std.testing.expectEqualStrings("tools/list", try MockHost.method(a));
+}
+
+test "tool-tree request counts: root=0, service=3, describe=3, prepare+execute=4 on same session" {
+    MockHost.init();
+    defer MockHost.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var engine = try Engine.init(std.testing.allocator);
+    defer engine.deinit();
+    const tt = @import("shared").tool_tree;
+
+    // 1. list [] -> 0 HTTP requests
+    const r0 = try treeCtx(a, "tt-root");
+    const st0 = try engine.treeStart(a, .{ .browse_directory = .{ .at = &.{}, .limit = 20 } }, r0.id_json, r0.ctx);
+    try std.testing.expect(st0.state == .pending);
+    const root_done = try treeDeliver(&engine, a, r0.id_json, r0.ctx, try resources(a));
+    try std.testing.expect(root_done.state == .listed);
+    try std.testing.expectEqual(@as(usize, 1), root_done.state.listed.entries.len);
+    try std.testing.expectEqual(tt.NodeKind.directory, root_done.state.listed.entries[0].kind);
+    try std.testing.expectEqualStrings("server", root_done.state.listed.entries[0].segment);
+    try std.testing.expectEqual(@as(usize, 0), treeHttpCount());
+
+    // 2. list [server] -> 3 HTTP requests
+    const r1 = try treeCtx(a, "tt-svc");
+    const http_before_svc = treeHttpCount();
+    _ = try engine.treeStart(a, .{ .browse_directory = .{ .at = &.{"server"}, .limit = 20 } }, r1.id_json, r1.ctx);
+    try treeToCatalog(&engine, a, r1.id_json, r1.ctx);
+    const svc_done = try treeDeliver(&engine, a, r1.id_json, r1.ctx, try rpcResponse(a, try j.parse(a, "{\"tools\":[{\"name\":\"run\",\"description\":\"Run\",\"inputSchema\":{\"type\":\"object\"},\"outputSchema\":{\"type\":\"object\"},\"annotations\":{\"readOnlyHint\":true}}]}")));
+    try std.testing.expect(svc_done.state == .listed);
+    try std.testing.expectEqual(@as(usize, 3), treeHttpCount() - http_before_svc);
+    try std.testing.expectEqual(tt.NodeKind.tool, svc_done.state.listed.entries[0].kind);
+
+    // 3. describe [server, run] -> 3 HTTP requests + outputSchema + hints + target
+    const r2 = try treeCtx(a, "tt-desc");
+    const http_before_desc = treeHttpCount();
+    _ = try engine.treeStart(a, .{ .describe = &.{ "server", "run" } }, r2.id_json, r2.ctx);
+    try treeToCatalog(&engine, a, r2.id_json, r2.ctx);
+    const desc_done = try treeDeliver(&engine, a, r2.id_json, r2.ctx, try rpcResponse(a, try j.parse(a, "{\"tools\":[{\"name\":\"run\",\"description\":\"Run\",\"inputSchema\":{\"type\":\"object\"},\"outputSchema\":{\"type\":\"object\",\"properties\":{\"ok\":{\"type\":\"boolean\"}}},\"annotations\":{\"readOnlyHint\":true}}]}")));
+    try std.testing.expect(desc_done.state == .described);
+    try std.testing.expectEqual(@as(usize, 3), treeHttpCount() - http_before_desc);
+    try std.testing.expect(desc_done.state.described.output_schema_json != null);
+    try std.testing.expect(desc_done.state.described.hints_json != null);
+    try std.testing.expectEqualStrings("server", desc_done.state.described.private_target.resources[0].id);
+    try std.testing.expectEqualStrings("revision", desc_done.state.described.private_target.resources[0].revision);
+    const key1 = try a.dupe(u8, desc_done.state.described.private_target.key);
+
+    // 4. prepare + execute -> 3 + 1 = 4 HTTP requests on the SAME session
+    const r3 = try treeCtx(a, "tt-call");
+    const http_before_call = treeHttpCount();
+    _ = try engine.treeStart(a, .{ .prepare = &.{ "server", "run" } }, r3.id_json, r3.ctx);
+    try treeToCatalog(&engine, a, r3.id_json, r3.ctx);
+    const prep_done = try treeDeliver(&engine, a, r3.id_json, r3.ctx, try rpcResponse(a, try j.parse(a, "{\"tools\":[{\"name\":\"run\",\"description\":\"Run\",\"inputSchema\":{\"type\":\"object\"},\"outputSchema\":{\"type\":\"object\",\"properties\":{\"ok\":{\"type\":\"boolean\"}}},\"annotations\":{\"readOnlyHint\":true}}]}")));
+    try std.testing.expect(prep_done.state == .prepared);
+    try std.testing.expectEqualStrings(key1, prep_done.state.prepared.private_target.key);
+    try std.testing.expectEqual(@as(usize, 3), treeHttpCount() - http_before_call);
+
+    const exec_step = try engine.treeExecute(a, .{ .at = &.{ "server", "run" }, .arguments_json = "{\"x\":1}" }, r3.id_json, r3.ctx);
+    try std.testing.expect(exec_step.state == .pending);
+    try std.testing.expectEqualStrings("tools/call", try MockHost.method(a));
+    const call_payload = try j.parse(a, MockHost.last().payload);
+    try std.testing.expect(j.is(j.get(j.get(call_payload, "headers"), "Mcp-Session-Id"), "remote-session"));
+    const call_done = try treeDeliver(&engine, a, r3.id_json, r3.ctx, try rpcResponse(a, try j.parse(a, "{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}")));
+    try std.testing.expect(call_done.state == .completed);
+    try std.testing.expectEqual(@as(usize, 4), treeHttpCount() - http_before_call);
+    try std.testing.expectEqual(@as(usize, 0), pendingCount(&engine));
+}
+
+test "tool-tree maps isError, >60 KiB output, swapped continuation, disabled resource, and cancel" {
+    MockHost.init();
+    defer MockHost.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var engine = try Engine.init(std.testing.allocator);
+    defer engine.deinit();
+    const tt = @import("shared").tool_tree;
+
+    // isError: true -> failed(.failed)
+    const r1 = try treeCtx(a, "tt-iserror");
+    _ = try engine.treeStart(a, .{ .prepare = &.{ "server", "run" } }, r1.id_json, r1.ctx);
+    try treeToCatalog(&engine, a, r1.id_json, r1.ctx);
+    _ = try treeDeliver(&engine, a, r1.id_json, r1.ctx, try rpcResponse(a, try catalog(a)));
+    _ = try engine.treeExecute(a, .{ .at = &.{ "server", "run" }, .arguments_json = "{\"x\":1}" }, r1.id_json, r1.ctx);
+    const err_step = try treeDeliver(&engine, a, r1.id_json, r1.ctx, try rpcResponse(a, try j.parse(a, "{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"boom detail\"}]}")));
+    try std.testing.expect(err_step.state == .failed);
+    try std.testing.expectEqual(tt.EffectOutcome.failed, err_step.state.failed.outcome);
+    try std.testing.expectEqualStrings("tool_error", err_step.state.failed.code);
+    try std.testing.expectEqualStrings("boom detail", err_step.state.failed.message);
+
+    // >60 KiB output -> failed(.succeeded)
+    const r2 = try treeCtx(a, "tt-big");
+    _ = try engine.treeStart(a, .{ .prepare = &.{ "server", "run" } }, r2.id_json, r2.ctx);
+    try treeToCatalog(&engine, a, r2.id_json, r2.ctx);
+    _ = try treeDeliver(&engine, a, r2.id_json, r2.ctx, try rpcResponse(a, try catalog(a)));
+    _ = try engine.treeExecute(a, .{ .at = &.{ "server", "run" }, .arguments_json = "{\"x\":1}" }, r2.id_json, r2.ctx);
+    const huge = try a.alloc(u8, 62 * 1024);
+    @memset(huge, 'z');
+    const big_result = try std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"text\",\"text\":\"{s}\"}}]}}", .{huge});
+    const big_step = try treeDeliver(&engine, a, r2.id_json, r2.ctx, try rpcResponse(a, try j.parse(a, big_result)));
+    try std.testing.expect(big_step.state == .failed);
+    try std.testing.expectEqual(tt.EffectOutcome.succeeded, big_step.state.failed.outcome);
+    try std.testing.expectEqualStrings("output_too_large", big_step.state.failed.code);
+
+    // Disabled resource -> 0 HTTP requests
+    const r3 = try treeCtx(a, "tt-disabled");
+    const http_before_disabled = treeHttpCount();
+    _ = try engine.treeStart(a, .{ .describe = &.{ "server", "run" } }, r3.id_json, r3.ctx);
+    const disabled_step = try treeDeliver(&engine, a, r3.id_json, r3.ctx, try j.parse(a, "[{\"id\":\"server\",\"endpoint\":\"https://mcp.test/path\",\"enabled\":false,\"requires_reenable\":false,\"config_pin\":\"rev\"}]"));
+    try std.testing.expect(disabled_step.state == .failed);
+    try std.testing.expectEqual(tt.EffectOutcome.not_dispatched, disabled_step.state.failed.outcome);
+    try std.testing.expectEqual(http_before_disabled, treeHttpCount());
+
+    // Swapped continuation -> 0 tools/call requests, consumes slot
+    const r4 = try treeCtx(a, "tt-swap");
+    _ = try engine.treeStart(a, .{ .prepare = &.{ "server", "run" } }, r4.id_json, r4.ctx);
+    try treeToCatalog(&engine, a, r4.id_json, r4.ctx);
+    _ = try treeDeliver(&engine, a, r4.id_json, r4.ctx, try rpcResponse(a, try catalog(a)));
+    const http_before_swap = treeHttpCount();
+    const swap_step = try engine.treeExecute(a, .{ .at = &.{ "server", "other" }, .arguments_json = "{}" }, r4.id_json, r4.ctx);
+    try std.testing.expect(swap_step.state == .failed);
+    try std.testing.expectEqual(tt.EffectOutcome.not_dispatched, swap_step.state.failed.outcome);
+    try std.testing.expectEqual(http_before_swap, treeHttpCount());
+    try std.testing.expectEqual(@as(usize, 0), pendingCount(&engine));
+
+    // Cancel between prepare and execute -> 0 tools/call, 0 bogus notifications/cancelled, clears slot
+    const r5 = try treeCtx(a, "tt-cancel-prep");
+    _ = try engine.treeStart(a, .{ .prepare = &.{ "server", "run" } }, r5.id_json, r5.ctx);
+    try treeToCatalog(&engine, a, r5.id_json, r5.ctx);
+    _ = try treeDeliver(&engine, a, r5.id_json, r5.ctx, try rpcResponse(a, try catalog(a)));
+    const http_before_cancel_prep = treeHttpCount();
+    const cancel_patch = try engine.treeCancel(a, r5.ctx);
+    try std.testing.expect(cancel_patch != null);
+    try std.testing.expectEqual(http_before_cancel_prep, treeHttpCount());
+    try std.testing.expectEqual(@as(usize, 0), pendingCount(&engine));
+    const after_cancel = try engine.treeExecute(a, .{ .at = &.{ "server", "run" }, .arguments_json = "{}" }, r5.id_json, r5.ctx);
+    try std.testing.expect(after_cancel.state == .failed);
+    try std.testing.expectEqualStrings("missing_continuation", after_cancel.state.failed.code);
+
+    // Non-terminal frame preserves slot.request_id for the terminal reply
+    const r6 = try treeCtx(a, "tt-nonterm");
+    _ = try engine.treeStart(a, .{ .browse_directory = .{ .at = &.{}, .limit = 10 } }, r6.id_json, r6.ctx);
+    const req_id_6 = MockHost.last().id;
+    const nt_step = try engine.treeResume(a, .{ .request_id = req_id_6, .terminal = false, .response = .{ .ok = "" } }, r6.id_json, r6.ctx);
+    try std.testing.expect(nt_step.state == .pending);
+    const term_step = try engine.treeResume(a, .{ .request_id = req_id_6, .terminal = true, .response = .{ .ok = try j.stringify(a, try resources(a)) } }, r6.id_json, r6.ctx);
+    try std.testing.expect(term_step.state == .listed);
+
+    // isError: true with >60 KiB output MUST still report outcome=.failed
+    const r7 = try treeCtx(a, "tt-big-err");
+    _ = try engine.treeStart(a, .{ .prepare = &.{ "server", "run" } }, r7.id_json, r7.ctx);
+    try treeToCatalog(&engine, a, r7.id_json, r7.ctx);
+    _ = try treeDeliver(&engine, a, r7.id_json, r7.ctx, try rpcResponse(a, try catalog(a)));
+    _ = try engine.treeExecute(a, .{ .at = &.{ "server", "run" }, .arguments_json = "{\"x\":1}" }, r7.id_json, r7.ctx);
+    const big_err_result = try std.fmt.allocPrint(a, "{{\"isError\":true,\"content\":[{{\"type\":\"text\",\"text\":\"{s}\"}}]}}", .{huge});
+    const big_err_step = try treeDeliver(&engine, a, r7.id_json, r7.ctx, try rpcResponse(a, try j.parse(a, big_err_result)));
+    try std.testing.expect(big_err_step.state == .failed);
+    try std.testing.expectEqual(tt.EffectOutcome.failed, big_err_step.state.failed.outcome);
+    try std.testing.expectEqualStrings("tool_error", big_err_step.state.failed.code);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(big_err_step.state.failed.message));
 }

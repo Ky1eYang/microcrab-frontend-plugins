@@ -1,0 +1,40 @@
+package microcrab:client-plugin@0.4.1;
+
+interface view-types {
+    enum view-target { sidebar, expanded-page, session-tab, block-slot, setting-page }
+    enum render-mode { native-json, webview-html }
+    record plugin-manifest {
+        id: string,
+        name: string,
+        version: string,
+        description: option<string>,
+        targets: list<view-target>,
+        network-origins: option<list<string>>,
+    }
+    record view-output {
+        schema-version: u32,
+        mode: render-mode,
+        content: string,
+        vars-patch: option<string>,
+        rerender: bool,
+        error: option<string>,
+    }
+}
+
+/// Intentionally malformed `tool-tree` signature for ABI rejection testing.
+interface tool-tree {
+    start: func(op: string, ctx: string) -> string;
+    resume: func(ev: string, ctx: string) -> string;
+    execute: func(op: string, ctx: string) -> string;
+    cancel: func(ctx: string) -> option<string>;
+}
+
+world bad-sig-tool-tree {
+    use view-types.{plugin-manifest, view-target, view-output};
+    export manifest: func() -> plugin-manifest;
+    export init: func(ctx: string) -> string;
+    export render-view: func(target: view-target, vars: string, ctx: string) -> view-output;
+    export on-action: func(action: string, payload: string, vars: string, ctx: string) -> string;
+    export on-phase: func(phase: string, payload: string, vars: string, ctx: string) -> string;
+    export tool-tree;
+}

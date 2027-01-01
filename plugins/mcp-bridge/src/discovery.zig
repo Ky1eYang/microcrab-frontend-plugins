@@ -1,6 +1,7 @@
 const std = @import("std");
 const j = @import("json_helpers.zig");
 const cp = @import("call_pins.zig");
+const tt = @import("shared").tool_tree;
 const V = std.json.Value;
 const A = std.mem.Allocator;
 pub fn short(a: A, value: V) ![16]u8 {
@@ -102,6 +103,69 @@ pub const Cursors = struct {
         entry.position = .{ .scope_value = try j.clone(ea, scoped), .inventory = try ea.dupe(u8, inv), .catalog = try ea.dupe(u8, catalog), .offset = off };
         try self.entries.append(entry);
         return j.string(try a.dupe(u8, &token));
+    }
+    pub fn treeMountPage(self: *Cursors, a: A, identity: V, resources: []const V, cursor_token: ?[]const u8, req_limit: u32) !tt.Page {
+        if (resources.len > 32) return error.ResourceLimitExceeded;
+        const inv = try inventory(a, resources);
+        var catalog_data = j.array(a);
+        try catalog_data.array.append(j.string("tree-mount"));
+        try catalog_data.array.append(j.string(&inv));
+        const catalog = try j.pin(a, catalog_data);
+        const off = if (cursor_token) |tok| blk: {
+            const p = try self.find(identity, tok, &inv);
+            if (!std.mem.eql(u8, p.catalog, &catalog)) return error.StaleDiscoveryCursor;
+            break :blk p.offset;
+        } else 0;
+        if (off > resources.len) return error.StaleDiscoveryCursor;
+        const page_limit: usize = @intCast(@min(32, @max(1, req_limit)));
+        const end = @min(resources.len, off + page_limit);
+        const entries = try a.alloc(tt.Entry, end - off);
+        for (resources[off..end], 0..) |res, i| {
+            const id = j.text(j.get(res, "id")) orelse return error.InvalidResource;
+            entries[i] = .{
+                .segment = try a.dupe(u8, id),
+                .kind = .directory,
+                .summary = "MCP service",
+            };
+        }
+        const next_cursor: ?[]const u8 = if (end < resources.len) blk: {
+            const minted = try self.mint(a, identity, &inv, &catalog, end);
+            break :blk j.text(minted);
+        } else null;
+        return .{ .entries = entries, .next_cursor = next_cursor };
+    }
+    pub fn treeServicePage(self: *Cursors, a: A, identity: V, resource: V, tools: []const V, cursor_token: ?[]const u8, req_limit: u32) !tt.Page {
+        const inv = try inventory(a, &.{resource});
+        var catalog_data = j.array(a);
+        try catalog_data.array.append(j.string("tree-server"));
+        var tool_values = j.array(a);
+        for (tools) |t| try tool_values.array.append(t);
+        try catalog_data.array.append(tool_values);
+        const catalog = try j.pin(a, catalog_data);
+        const off = if (cursor_token) |tok| blk: {
+            const p = try self.find(identity, tok, &inv);
+            if (!std.mem.eql(u8, p.catalog, &catalog)) return error.StaleDiscoveryCursor;
+            break :blk p.offset;
+        } else 0;
+        if (off > tools.len) return error.StaleDiscoveryCursor;
+        const page_limit: usize = @intCast(@min(32, @max(1, req_limit)));
+        const end = @min(tools.len, off + page_limit);
+        const entries = try a.alloc(tt.Entry, end - off);
+        for (tools[off..end], 0..) |tool, i| {
+            const s = try summary(a, tool);
+            const name = j.text(j.get(s, "name")) orelse return error.InvalidToolName;
+            const desc = j.text(j.get(s, "description")) orelse "";
+            entries[i] = .{
+                .segment = try a.dupe(u8, name),
+                .kind = .tool,
+                .summary = try a.dupe(u8, desc),
+            };
+        }
+        const next_cursor: ?[]const u8 = if (end < tools.len) blk: {
+            const minted = try self.mint(a, identity, &inv, &catalog, end);
+            break :blk j.text(minted);
+        } else null;
+        return .{ .entries = entries, .next_cursor = next_cursor };
     }
     pub fn server(self: *Cursors, a: A, identity: V, request: V, resource: V, tools: []const V) !V {
         const inv = try inventory(a, &.{resource});

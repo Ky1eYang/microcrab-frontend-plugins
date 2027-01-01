@@ -3,6 +3,7 @@ const j = @import("json_helpers.zig");
 const args = @import("arguments.zig");
 const cp = @import("call_pins.zig");
 const discovery = @import("discovery.zig");
+const tt = @import("shared").tool_tree;
 const V = std.json.Value;
 const A = std.mem.Allocator;
 pub const versions = [_][]const u8{ "2025-11-25", "2025-06-18", "2025-03-26" };
@@ -109,20 +110,30 @@ pub const Operation = struct {
             const name = j.text(j.get(t, "name")) orelse return error.InvalidToolName;
             const schema = j.get(t, "inputSchema");
             if (name.len == 0 or name.len > 256 or schema != .object or !j.is(j.get(schema, "type"), "object")) return error.InvalidToolDefinition;
-            if (t == .object) if (t.object.get("description")) |d| if (d != .string) return error.InvalidToolDescription;
+            if (t == .object) {
+                if (t.object.get("description")) |d| if (d != .string) return error.InvalidToolDescription;
+                if (t.object.get("title")) |title| if (title != .string) return error.InvalidToolTitle;
+                if (t.object.get("outputSchema")) |os| if (os != .object) return error.InvalidOutputSchema;
+                if (t.object.get("annotations")) |ann| if (ann != .object) return error.InvalidAnnotations;
+            }
             for (self.tools.items) |old| if (j.is(j.get(old, "name"), name)) return error.DuplicateToolName;
             if (self.tools.items.len >= 1000) return error.CatalogToolLimit;
+            const retained_keys = [_][]const u8{ "name", "title", "description", "inputSchema", "outputSchema", "annotations" };
             const encoded_len = blk: {
                 var scratch = std.heap.ArenaAllocator.init(self.allocator);
                 defer scratch.deinit();
                 const sa = scratch.allocator();
                 var projected = j.object(sa);
-                for ([_][]const u8{ "name", "description", "inputSchema" }) |key| try j.set(&projected, key, j.get(t, key));
+                for (retained_keys) |key| {
+                    if (t == .object) if (t.object.get(key)) |val| try j.set(&projected, key, val);
+                }
                 break :blk (try j.stringify(sa, projected)).len;
             };
             if (encoded_len > 2 * 1024 * 1024 - self.catalog_bytes) return error.CatalogByteLimit;
             var retained = j.object(self.allocator);
-            for ([_][]const u8{ "name", "description", "inputSchema" }) |key| try j.set(&retained, key, try j.clone(self.allocator, j.get(t, key)));
+            for (retained_keys) |key| {
+                if (t == .object) if (t.object.get(key)) |val| try j.set(&retained, key, try j.clone(self.allocator, val));
+            }
             try self.tools.append(retained);
             self.catalog_bytes += encoded_len;
         }
@@ -135,6 +146,60 @@ pub const Operation = struct {
             return owned;
         };
         return null;
+    }
+    pub fn findTool(self: *const Operation, name: []const u8) ?V {
+        for (self.tools.items) |tool| {
+            if (j.is(j.get(tool, "name"), name)) return tool;
+        }
+        return null;
+    }
+    /// Canonical semantic target identity excluding session tokens, RPC IDs, health, and results.
+    pub fn buildTargetKey(a: A, resource_id: []const u8, negotiated_version: []const u8, tool: V) ![]const u8 {
+        var canonical_input = j.array(a);
+        try canonical_input.array.append(j.string("microcrab.mcp.target.v1"));
+        try canonical_input.array.append(j.string(resource_id));
+        try canonical_input.array.append(j.get(tool, "name"));
+        try canonical_input.array.append(j.string(negotiated_version));
+        try canonical_input.array.append(j.get(tool, "description"));
+        try canonical_input.array.append(j.get(tool, "title"));
+        try canonical_input.array.append(j.get(tool, "inputSchema"));
+        try canonical_input.array.append(j.get(tool, "outputSchema"));
+        try canonical_input.array.append(j.get(tool, "annotations"));
+        const digest = try j.pin(a, canonical_input);
+        return try a.dupe(u8, &digest);
+    }
+    pub fn treeDescriptor(self: *const Operation, a: A, tool: V) !tt.Descriptor {
+        const resource_id = j.text(j.get(self.resource, "id")) orelse return error.InvalidResource;
+        const config_pin = j.text(j.get(self.resource, "config_pin")) orelse return error.InvalidResource;
+        const description = j.text(j.get(tool, "description")) orelse (j.text(j.get(tool, "title")) orelse "");
+        const input_schema_json = try j.stringify(a, j.get(tool, "inputSchema"));
+        const output_schema_json: ?[]const u8 = if (tool == .object)
+            if (tool.object.get("outputSchema")) |os| try j.stringify(a, os) else null
+        else
+            null;
+        const hints_json: ?[]const u8 = if (tool == .object)
+            if (tool.object.get("annotations")) |ann| blk: {
+                const encoded = try j.stringify(a, ann);
+                break :blk if (encoded.len <= 8192) encoded else null;
+            } else null
+        else
+            null;
+        const key = try buildTargetKey(a, resource_id, self.version orelse "", tool);
+        const refs = try a.alloc(tt.ResourceRef, 1);
+        refs[0] = .{
+            .id = try a.dupe(u8, resource_id),
+            .revision = try a.dupe(u8, config_pin),
+        };
+        return .{
+            .description = try a.dupe(u8, description),
+            .input_schema_json = input_schema_json,
+            .output_schema_json = output_schema_json,
+            .hints_json = hints_json,
+            .private_target = .{
+                .key = key,
+                .resources = refs,
+            },
+        };
     }
     pub fn callParams(self: *const Operation) !V {
         const a = self.allocator;

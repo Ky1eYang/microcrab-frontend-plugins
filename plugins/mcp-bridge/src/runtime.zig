@@ -1,4 +1,6 @@
 const std = @import("std");
+const shared = @import("shared");
+const tt = shared.tool_tree;
 const j = @import("json_helpers.zig");
 const protocol = @import("protocol.zig");
 const discovery = @import("discovery.zig");
@@ -10,7 +12,7 @@ const max_history = 128;
 const history_byte_limit = 2 * 1024 * 1024;
 const operation_byte_limit = 16 * 1024 * 1024;
 const max_configured_servers = 32;
-pub const guest_version = "0.4.1";
+pub const guest_version = "0.4.2";
 
 /// Counts the arena backing allocations, including retained parsing/catalog data.
 /// A failed admission frees the operation; it never partially executes a remote call.
@@ -40,6 +42,7 @@ const Budget = struct {
         self.parent.rawFree(bytes, alignment, ret);
     }
 };
+const TreeMode = enum { list_root, list_service, describe, prepare, prepared, execute };
 const Slot = struct {
     arena: *std.heap.ArenaAllocator,
     operation: protocol.Operation,
@@ -47,6 +50,11 @@ const Slot = struct {
     ui_test: bool = false,
     call_dispatched: bool = false,
     record_id: u64 = 0,
+    tree_mode: ?TreeMode = null,
+    tree_service: []const u8 = "",
+    tree_tool: []const u8 = "",
+    tree_cursor: ?[]const u8 = null,
+    tree_limit: u32 = 20,
 };
 const Record = struct {
     arena: *std.heap.ArenaAllocator,
@@ -561,6 +569,11 @@ pub fn Runtime(comptime Host: type) type {
             slot.ui_test = ui_test;
             slot.call_dispatched = false;
             slot.record_id = 0;
+            slot.tree_mode = null;
+            slot.tree_service = "";
+            slot.tree_tool = "";
+            slot.tree_cursor = null;
+            slot.tree_limit = 20;
             self.slots[at] = slot;
             return slot;
         }
@@ -611,7 +624,7 @@ pub fn Runtime(comptime Host: type) type {
                 } else try self.setError(j.text(j.get(payload, "error")) orelse "Resource configuration failed");
                 return self.result(a, null);
             };
-            for (self.slots) |entry| if (entry) |slot| if (slot.request_id == id) {
+            for (self.slots) |entry| if (entry) |slot| if (slot.tree_mode == null and slot.request_id == id) {
                 slot.request_id = null;
                 return self.advance(a, slot, payload, ctx) catch |err| self.failure(a, slot, err, ctx);
             };
@@ -621,7 +634,7 @@ pub fn Runtime(comptime Host: type) type {
             try self.updateContext(a, ctx);
             const identity = j.get(ctx, "tool_invocation");
             for (self.slots) |entry| if (entry) |slot| {
-                if (slot.ui_test or !try j.equal(a, slot.operation.identity, identity)) continue;
+                if (slot.ui_test or slot.tree_mode != null or !try j.equal(a, slot.operation.identity, identity)) continue;
                 defer self.dropSlot(slot);
                 const op = &slot.operation;
                 if (op.stage != .resources and op.stage != .initialize and op.rpc_id.len > 0) {
@@ -873,6 +886,397 @@ pub fn Runtime(comptime Host: type) type {
             try j.set(&result_value, "rerender", .{ .bool = false });
             if (completion) |c| try j.set(&result_value, "tool_completion", c);
             return result_value;
+        }
+        fn treeUiPatch(self: *Self, a: A) ![]const u8 {
+            var patch = j.object(a);
+            try j.set(&patch, "settings", try self.projection(a, "setting-page"));
+            try j.set(&patch, "sidebar", try self.projection(a, "sidebar"));
+            return try j.stringify(a, patch);
+        }
+        fn utf8Prefix(bytes: []const u8, max_len: usize) []const u8 {
+            var end = @min(bytes.len, max_len);
+            while (end > 0 and end < bytes.len and (bytes[end] & 0xc0) == 0x80) end -= 1;
+            return bytes[0..end];
+        }
+        fn treeFailStep(self: *Self, a: A, identity_json: []const u8, code: []const u8, message: []const u8, outcome: tt.EffectOutcome, details_json: ?[]const u8) !tt.Step {
+            return .{
+                .identity_json = identity_json,
+                .state = .{
+                    .failed = .{
+                        .code = code,
+                        .message = try a.dupe(u8, utf8Prefix(message, 2048)),
+                        .outcome = outcome,
+                        .details_json = details_json,
+                    },
+                },
+                .vars_patch_json = try self.treeUiPatch(a),
+                .rerender = false,
+            };
+        }
+        fn treeFailSlot(self: *Self, a: A, slot: *Slot, identity_json: []const u8, code: []const u8, message: []const u8, outcome: tt.EffectOutcome, details_json: ?[]const u8, ctx: V) !tt.Step {
+            const unknown = outcome == .unknown;
+            const msg_copy = try a.dupe(u8, utf8Prefix(message, 2048));
+            if (slot.record_id != 0) try self.finishRecord(slot, .null, msg_copy, unknown, ctx, "failed");
+            self.dropSlot(slot);
+            return self.treeFailStep(a, identity_json, code, msg_copy, outcome, details_json);
+        }
+        fn treeQueueHttp(self: *Self, a: A, slot: *Slot, identity_json: []const u8, payload: V, ctx: V) !tt.Step {
+            const encoded = try j.stringify(slot.arena.allocator(), payload);
+            switch (Host.net.send("http", encoded)) {
+                .ok => |req_id| {
+                    slot.request_id = req_id;
+                    if (slot.operation.stage == .call) slot.call_dispatched = true;
+                    return .{
+                        .identity_json = identity_json,
+                        .state = .{ .pending = {} },
+                    };
+                },
+                .err => |message| {
+                    const owned_msg = a.dupe(u8, utf8Prefix(message, 2048)) catch "Host network request rejected";
+                    self.allocator.free(message);
+                    const outcome: tt.EffectOutcome = if (slot.call_dispatched) .unknown else .not_dispatched;
+                    return self.treeFailSlot(a, slot, identity_json, "network_not_queued", owned_msg, outcome, null, ctx);
+                },
+            }
+        }
+        fn treeIssue(self: *Self, a: A, slot: *Slot, identity_json: []const u8, method: []const u8, params: V, ctx: V) !tt.Step {
+            const body = try slot.operation.rpcBody(try self.nextSequence(), method, params);
+            return self.treeQueueHttp(a, slot, identity_json, try slot.operation.httpPayload(body, false), ctx);
+        }
+        fn treeInitRemote(self: *Self, a: A, slot: *Slot, identity_json: []const u8, ctx: V) !tt.Step {
+            const oa = slot.arena.allocator();
+            const params = try j.parse(oa, "{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"microcrab-mcp-bridge\",\"version\":\"" ++ guest_version ++ "\"}}");
+            return self.treeIssue(a, slot, identity_json, "initialize", params, ctx);
+        }
+        fn treeSendCancelNotification(self: *Self, slot: *Slot) void {
+            const op = &slot.operation;
+            if (slot.tree_mode == .prepared or slot.request_id == null or op.stage == .resources or op.stage == .initialize or op.rpc_id.len == 0) return;
+            const oa = slot.arena.allocator();
+            var params = j.object(oa);
+            j.set(&params, "requestId", j.string(op.rpc_id)) catch return;
+            j.set(&params, "reason", j.string("Client cancelled request")) catch return;
+            var body = j.object(oa);
+            j.set(&body, "jsonrpc", j.string("2.0")) catch return;
+            j.set(&body, "method", j.string("notifications/cancelled")) catch return;
+            j.set(&body, "params", params) catch return;
+            const payload = j.stringify(oa, op.httpPayload(body, true) catch return) catch return;
+            switch (Host.net.send("http", payload)) {
+                .ok => {},
+                .err => |message| self.allocator.free(message),
+            }
+        }
+        fn extractToolErrorSummary(a: A, output: V) ![]const u8 {
+            if (output == .object) if (output.object.get("content")) |content| {
+                if (content == .array) {
+                    for (content.array.items) |part| {
+                        if (j.is(j.get(part, "type"), "text")) {
+                            if (j.text(j.get(part, "text"))) |msg| {
+                                return try a.dupe(u8, utf8Prefix(msg, 512));
+                            }
+                        }
+                    }
+                }
+            };
+            return "MCP tool returned isError=true";
+        }
+        pub fn treeStart(self: *Self, a: A, req: tt.Request, identity_json: []const u8, ctx: V) !tt.Step {
+            try self.updateContext(a, ctx);
+            const identity = j.get(ctx, "tool_invocation");
+            if (identity != .object or j.get(identity, "invocation_id") != .string) {
+                return self.treeFailStep(a, identity_json, "missing_identity", "missing tool_invocation", .not_dispatched, null);
+            }
+            var mode: TreeMode = undefined;
+            var service: []const u8 = "";
+            var tool: []const u8 = "";
+            var cursor: ?[]const u8 = null;
+            var req_limit: u32 = 20;
+            switch (req) {
+                .browse_directory => |b| {
+                    req_limit = b.limit;
+                    cursor = b.cursor;
+                    if (b.at.len == 0) {
+                        mode = .list_root;
+                    } else if (b.at.len == 1) {
+                        mode = .list_service;
+                        service = b.at[0];
+                    } else {
+                        return self.treeFailStep(a, identity_json, "not_found", "MCP directory depth cannot exceed 1", .not_dispatched, null);
+                    }
+                },
+                .describe => |at| {
+                    if (at.len != 2) return self.treeFailStep(a, identity_json, "not_found", "MCP tool path requires [service, tool]", .not_dispatched, null);
+                    mode = .describe;
+                    service = at[0];
+                    tool = at[1];
+                },
+                .prepare => |at| {
+                    if (at.len != 2) return self.treeFailStep(a, identity_json, "not_found", "MCP tool path requires [service, tool]", .not_dispatched, null);
+                    mode = .prepare;
+                    service = at[0];
+                    tool = at[1];
+                },
+            }
+            var req_meta = j.object(a);
+            try j.set(&req_meta, "action", j.string(switch (mode) {
+                .list_root, .list_service => "list",
+                .describe, .prepare => "describe",
+                else => "call",
+            }));
+            if (service.len > 0) try j.set(&req_meta, "server", j.string(service));
+            if (tool.len > 0) try j.set(&req_meta, "tool", j.string(tool));
+            const slot = self.newSlot(req_meta, identity, false) catch |err|
+                return self.treeFailStep(a, identity_json, @errorName(err), "MCP slot allocation failed", .not_dispatched, null);
+            var slot_owned = true;
+            errdefer if (slot_owned) self.dropSlot(slot);
+            const oa = slot.arena.allocator();
+            slot.tree_mode = mode;
+            slot.tree_service = if (service.len > 0) try oa.dupe(u8, service) else "";
+            slot.tree_tool = if (tool.len > 0) try oa.dupe(u8, tool) else "";
+            slot.tree_cursor = if (cursor) |c| try oa.dupe(u8, c) else null;
+            slot.tree_limit = req_limit;
+            switch (Host.resources.send("resource-list", "{}")) {
+                .ok => |req_id| {
+                    slot.request_id = req_id;
+                    slot_owned = false;
+                    return .{
+                        .identity_json = identity_json,
+                        .state = .{ .pending = {} },
+                    };
+                },
+                .err => |message| {
+                    const owned_msg = a.dupe(u8, utf8Prefix(message, 2048)) catch "MCP configuration request could not be queued";
+                    self.allocator.free(message);
+                    slot_owned = false;
+                    self.dropSlot(slot);
+                    return self.treeFailStep(a, identity_json, "resource_request_failed", owned_msg, .not_dispatched, null);
+                },
+            }
+        }
+        fn queueTreeCall(self: *Self, a: A, slot: *Slot, identity_json: []const u8, parsed_args: V, ctx: V) !tt.Step {
+            const oa = slot.arena.allocator();
+            try j.set(&slot.operation.request, "action", j.string("call"));
+            try j.set(&slot.operation.request, "server", j.string(slot.tree_service));
+            try j.set(&slot.operation.request, "tool", j.string(slot.tree_tool));
+            try j.set(&slot.operation.request, "arguments", parsed_args);
+            slot.record_id = try self.addRecord(&slot.operation, ctx);
+            var params = j.object(oa);
+            try j.set(&params, "name", j.string(slot.tree_tool));
+            try j.set(&params, "arguments", parsed_args);
+            slot.operation.stage = .call;
+            const body = try slot.operation.rpcBody(try self.nextSequence(), "tools/call", params);
+            const payload = try slot.operation.httpPayload(body, false);
+            return self.treeQueueHttp(a, slot, identity_json, payload, ctx);
+        }
+        pub fn treeExecute(self: *Self, a: A, exec: tt.Execution, identity_json: []const u8, ctx: V) !tt.Step {
+            try self.updateContext(a, ctx);
+            const identity = j.get(ctx, "tool_invocation");
+            var matched: ?*Slot = null;
+            for (self.slots) |entry| if (entry) |slot| {
+                if (slot.tree_mode == .prepared and try j.equal(a, slot.operation.identity, identity)) {
+                    matched = slot;
+                    break;
+                }
+            };
+            const slot = matched orelse return self.treeFailStep(a, identity_json, "missing_continuation", "no prepared MCP continuation for this invocation", .not_dispatched, null);
+            if (exec.at.len != 2 or !std.mem.eql(u8, slot.tree_service, exec.at[0]) or !std.mem.eql(u8, slot.tree_tool, exec.at[1])) {
+                return self.treeFailSlot(a, slot, identity_json, "continuation_mismatch", "execute path does not match prepared MCP target", .not_dispatched, null, ctx);
+            }
+            // Consume the prepared continuation before validating/dispatching.
+            slot.tree_mode = .execute;
+            const parsed_args = j.parse(slot.arena.allocator(), exec.arguments_json) catch |err| {
+                if (err == error.OutOfMemory) {
+                    return self.treeFailSlot(a, slot, identity_json, "OutOfMemory", "MCP arguments exceeded memory budget", .not_dispatched, null, ctx);
+                }
+                return self.treeFailSlot(a, slot, identity_json, "invalid_arguments", "MCP tool arguments must be valid JSON", .rejected, null, ctx);
+            };
+            if (parsed_args != .object) {
+                return self.treeFailSlot(a, slot, identity_json, "invalid_arguments", "MCP tool arguments must be a JSON object", .rejected, null, ctx);
+            }
+            return self.queueTreeCall(a, slot, identity_json, parsed_args, ctx) catch |err| {
+                const outcome: tt.EffectOutcome = if (slot.call_dispatched) .unknown else .not_dispatched;
+                return self.treeFailSlot(a, slot, identity_json, @errorName(err), "MCP tools/call dispatch failed", outcome, null, ctx);
+            };
+        }
+        pub fn treeResume(self: *Self, a: A, event: tt.HostEvent, identity_json: []const u8, ctx: V) !tt.Step {
+            try self.updateContext(a, ctx);
+            const identity = j.get(ctx, "tool_invocation");
+            var matched: ?*Slot = null;
+            for (self.slots) |entry| if (entry) |slot| {
+                if (slot.tree_mode != null and slot.request_id == event.request_id and try j.equal(a, slot.operation.identity, identity)) {
+                    matched = slot;
+                    break;
+                }
+            };
+            const slot = matched orelse return self.treeFailStep(a, identity_json, "stale_event", "no active MCP tree operation matches host event", .unknown, null);
+            if (!event.terminal) {
+                return .{ .identity_json = identity_json, .state = .{ .pending = {} } };
+            }
+            slot.request_id = null;
+            const response_text = switch (event.response) {
+                .ok => |body| body,
+                .err => |msg| {
+                    const outcome: tt.EffectOutcome = if (slot.call_dispatched) .unknown else .not_dispatched;
+                    return self.treeFailSlot(a, slot, identity_json, "transport_failure", msg, outcome, null, ctx);
+                },
+            };
+            const value = j.parse(slot.arena.allocator(), response_text) catch {
+                const outcome: tt.EffectOutcome = if (slot.call_dispatched) .unknown else .not_dispatched;
+                return self.treeFailSlot(a, slot, identity_json, "invalid_host_response", "Host response was not valid JSON", outcome, null, ctx);
+            };
+            return self.advanceTree(a, slot, identity_json, value, ctx) catch |err| {
+                const diag = slot.operation.diagnostic orelse @errorName(err);
+                const outcome: tt.EffectOutcome = if (err == error.RpcRejected)
+                    .rejected
+                else if (slot.call_dispatched and slot.operation.outcomeUnknown(err))
+                    .unknown
+                else
+                    .not_dispatched;
+                return self.treeFailSlot(a, slot, identity_json, @errorName(err), diag, outcome, null, ctx);
+            };
+        }
+        fn advanceTree(self: *Self, a: A, slot: *Slot, identity_json: []const u8, value: V, ctx: V) !tt.Step {
+            const op = &slot.operation;
+            const oa = slot.arena.allocator();
+            switch (op.stage) {
+                .resources => {
+                    if (value != .array or value.array.items.len > max_configured_servers) return error.InvalidConfiguredInventory;
+                    if (slot.tree_mode == .list_root) {
+                        for (value.array.items) |resource| if (j.truth(j.get(resource, "enabled")) and !j.truth(j.get(resource, "requires_reenable"))) {
+                            try op.resources.append(try j.clone(oa, resource));
+                        };
+                        std.mem.sort(V, op.resources.items, {}, resourceLess);
+                        const page = try self.cursors.treeMountPage(a, op.identity, op.resources.items, slot.tree_cursor, slot.tree_limit);
+                        self.dropSlot(slot);
+                        return .{
+                            .identity_json = identity_json,
+                            .state = .{ .listed = page },
+                            .vars_patch_json = try self.treeUiPatch(a),
+                            .rerender = false,
+                        };
+                    }
+                    var selected: ?V = null;
+                    for (value.array.items) |resource| {
+                        if (j.truth(j.get(resource, "enabled")) and !j.truth(j.get(resource, "requires_reenable")) and j.is(j.get(resource, "id"), slot.tree_service)) {
+                            selected = resource;
+                            break;
+                        }
+                    }
+                    const resource = selected orelse return error.ExactServerMissingOrDisabled;
+                    if (slot.tree_mode == .list_service and slot.tree_cursor != null) {
+                        const inv = try discovery.inventory(oa, &.{resource});
+                        _ = try self.cursors.start(op.identity, blk: {
+                            var req = j.object(oa);
+                            try j.set(&req, "cursor", j.string(slot.tree_cursor.?));
+                            break :blk req;
+                        }, &inv);
+                    }
+                    try op.beginCatalog(resource);
+                    return self.treeInitRemote(a, slot, identity_json, ctx);
+                },
+                .initialize => {
+                    const output = try op.rpcResult(value);
+                    const version = j.text(j.get(output, "protocolVersion")) orelse return error.UnsupportedMcpVersion;
+                    var supported = false;
+                    for (protocol.versions) |candidate| if (std.mem.eql(u8, candidate, version)) {
+                        supported = true;
+                        break;
+                    };
+                    if (!supported) return error.UnsupportedMcpVersion;
+                    if (j.get(output, "capabilities") != .object or j.get(output, "serverInfo") != .object) return error.InvalidInitializeResult;
+                    op.version = try oa.dupe(u8, version);
+                    op.stage = .notify;
+                    return self.treeQueueHttp(a, slot, identity_json, try op.httpPayload(try j.parse(oa, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"), true), ctx);
+                },
+                .notify => {
+                    const status = j.uint(j.get(value, "status")) orelse 0;
+                    if (status != 200 and status != 202 and status != 204) {
+                        op.diagnostic = try std.fmt.allocPrint(oa, "MCP initialized notification failed (HTTP status {d})", .{status});
+                        return error.InitializedNotificationRejected;
+                    }
+                    op.stage = .list;
+                    return self.treeIssue(a, slot, identity_json, "tools/list", j.object(oa), ctx);
+                },
+                .list => {
+                    const output = try op.rpcResult(value);
+                    if (try op.admitPage(output)) |cursor| {
+                        var params = j.object(oa);
+                        try j.set(&params, "cursor", j.string(cursor));
+                        return self.treeIssue(a, slot, identity_json, "tools/list", params, ctx);
+                    }
+                    if (slot.tree_mode == .list_service) {
+                        const page = try self.cursors.treeServicePage(a, op.identity, op.resource, op.tools.items, slot.tree_cursor, slot.tree_limit);
+                        self.dropSlot(slot);
+                        return .{
+                            .identity_json = identity_json,
+                            .state = .{ .listed = page },
+                            .vars_patch_json = try self.treeUiPatch(a),
+                            .rerender = false,
+                        };
+                    }
+                    const tool = op.findTool(slot.tree_tool) orelse return error.ToolAbsent;
+                    const desc = try op.treeDescriptor(a, tool);
+                    if (slot.tree_mode == .describe) {
+                        self.dropSlot(slot);
+                        return .{
+                            .identity_json = identity_json,
+                            .state = .{ .described = desc },
+                            .vars_patch_json = try self.treeUiPatch(a),
+                            .rerender = false,
+                        };
+                    }
+                    // Retain the initialized MCP session and catalog in this slot until execute or cancel.
+                    slot.tree_mode = .prepared;
+                    return .{
+                        .identity_json = identity_json,
+                        .state = .{ .prepared = desc },
+                    };
+                },
+                .call => {
+                    const output = try op.rpcResult(value);
+                    const content = j.get(output, "content");
+                    if (output != .object or content != .array) return error.InvalidCallResult;
+                    for (content.array.items) |part| if (part != .object or j.get(part, "type") != .string) return error.InvalidCallResult;
+                    if (output.object.get("isError")) |v| if (v != .bool) return error.InvalidCallResult;
+                    if (output.object.get("structuredContent")) |v| if (v != .object) return error.InvalidCallResult;
+                    const encoded = try j.stringify(a, output);
+                    if (j.truth(j.get(output, "isError"))) {
+                        const msg = try extractToolErrorSummary(a, output);
+                        const detail_slice = if (encoded.len <= 8192) encoded else null;
+                        return self.treeFailSlot(a, slot, identity_json, "tool_error", msg, .failed, detail_slice, ctx);
+                    }
+                    if (encoded.len > 60 * 1024) {
+                        return self.treeFailSlot(a, slot, identity_json, "output_too_large", "MCP tool output exceeded 60 KiB durable budget", .succeeded, null, ctx);
+                    }
+                    try self.finishRecord(slot, output, null, false, ctx, "completed");
+                    self.dropSlot(slot);
+                    return .{
+                        .identity_json = identity_json,
+                        .state = .{ .completed = encoded },
+                        .vars_patch_json = try self.treeUiPatch(a),
+                        .rerender = false,
+                    };
+                },
+            }
+        }
+        pub fn treeCancel(self: *Self, a: A, ctx: V) !?[]const u8 {
+            try self.updateContext(a, ctx);
+            const identity = j.get(ctx, "tool_invocation");
+            for (self.slots) |entry| if (entry) |slot| {
+                if (slot.tree_mode == null or !try j.equal(a, slot.operation.identity, identity)) continue;
+                defer self.dropSlot(slot);
+                self.treeSendCancelNotification(slot);
+                if (slot.record_id != 0) {
+                    try self.finishRecord(slot, .null, "Locally cancelled; a dispatched remote call may still have taken effect", slot.call_dispatched, ctx, "cancelled");
+                }
+                var envelope = j.object(a);
+                var patch = j.object(a);
+                try j.set(&patch, "settings", try self.projection(a, "setting-page"));
+                try j.set(&patch, "sidebar", try self.projection(a, "sidebar"));
+                try j.set(&envelope, "vars_patch", patch);
+                try j.set(&envelope, "rerender", .{ .bool = false });
+                return try j.stringify(a, envelope);
+            };
+            return null;
         }
     };
 }

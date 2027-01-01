@@ -136,7 +136,6 @@ pub fn addNativeTests(b: *std.Build, ctx: Context, package: std.Build.LazyPath, 
 pub fn addFrontendInstall(b: *std.Build, installer: *std.Build.Step.Compile, name: []const u8, plugins: []const PluginArtifacts, destination: ?[]const u8) void {
     const run = b.addRunArtifact(installer);
     // One aggregate invocation locks, prepares and publishes both destinations.
-    run.addArg("--adopt-current");
     for (plugins) |plugin| {
         run.addArgs(&.{ "--plugin", plugin.id });
         run.addFileArg(plugin.component);

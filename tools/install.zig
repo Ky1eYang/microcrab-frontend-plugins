@@ -15,13 +15,9 @@ pub fn main() !void {
 fn run(a: std.mem.Allocator, args: []const []const u8) !void {
     var plugins = std.ArrayList(Plugin).init(a);
     var paths = std.ArrayList([]const u8).init(a);
-    var adopt_current = false;
     var i: usize = 1;
     while (i < args.len) {
-        if (std.mem.eql(u8, args[i], "--adopt-current")) {
-            adopt_current = true;
-            i += 1;
-        } else if (std.mem.eql(u8, args[i], "--plugin") and i + 3 < args.len) {
+        if (std.mem.eql(u8, args[i], "--plugin") and i + 3 < args.len) {
             const enabled = args[i + 3];
             if (!std.mem.eql(u8, enabled, "true") and !std.mem.eql(u8, enabled, "false")) return error.InvalidDefaultEnabled;
             try plugins.append(.{ .id = args[i + 1], .path = args[i + 2], .default_enabled = std.mem.eql(u8, enabled, "true") });
@@ -30,7 +26,7 @@ fn run(a: std.mem.Allocator, args: []const []const u8) !void {
             try paths.append(args[i + 1]);
             i += 2;
         } else {
-            std.debug.print("Usage: install_plugins [--adopt-current] --plugin <id> <component.wasm> <true|false> ... --destination <plugins_dir> ...\n", .{});
+            std.debug.print("Usage: install_plugins --plugin <id> <component.wasm> <true|false> ... --destination <plugins_dir> ...\n", .{});
             return error.InvalidArgs;
         }
     }
@@ -73,7 +69,7 @@ fn run(a: std.mem.Allocator, args: []const []const u8) !void {
             error.FileNotFound => null,
             else => return err,
         };
-        const updated = try updateIndex(a, current, plugins.items, if (adopt_current) directory else null);
+        const updated = try updateIndex(a, current, plugins.items);
         try destinations.append(.{ .path = path, .directory = directory, .lock = lock, .updated = updated });
     }
     // Every index and selected artifact is validated before any pointer changes.
@@ -142,13 +138,10 @@ fn validateIndex(a: std.mem.Allocator, value: std.json.Value) !void {
         defer a.free(expected);
         if (file != .string or !std.mem.eql(u8, file.string, expected)) return error.InvalidPluginPath;
         if ((try seen.getOrPut(id.string)).found_existing) return error.DuplicatePluginIdentity;
-        if (entry.object.get("supersedes")) |predecessors| {
-            if (predecessors != .array or predecessors.array.items.len > 16) return error.InvalidPredecessors;
-            for (predecessors.array.items) |hash| if (hash != .string or !validDigest(hash.string)) return error.InvalidPredecessors;
-        }
+        if (entry.object.get("supersedes") != null) return error.UnsupportedSupersedes;
     }
 }
-fn updateIndex(a: std.mem.Allocator, current: ?[]const u8, plugins: []const Plugin, adopt_directory: ?std.fs.Dir) ![]const u8 {
+fn updateIndex(a: std.mem.Allocator, current: ?[]const u8, plugins: []const Plugin) ![]const u8 {
     var parsed = try std.json.parseFromSlice(@import("shared").json.UniqueValue(true), a, current orelse "{\"version\":1,\"plugins\":[]}", .{ .allocate = .alloc_always, .max_value_len = max_index_bytes });
     defer parsed.deinit();
     try validateIndex(a, parsed.value.value);
@@ -160,15 +153,6 @@ fn updateIndex(a: std.mem.Allocator, current: ?[]const u8, plugins: []const Plug
         }
         const relative = try std.fmt.allocPrint(a, "{s}/{s}/plugin.wasm", .{ plugin.id, plugin.digest });
         if (selected) |entry| {
-            const previous = entry.object.get("sha256").?.string;
-            if (adopt_directory) |directory| {
-                // Adoption is limited to the exact packaged pointer, never browser-local installs.
-                const previous_file = entry.object.get("file").?.string;
-                const bytes = try directory.readFileAlloc(a, previous_file, max_component_bytes);
-                if (!std.mem.eql(u8, try digestBytes(a, bytes), previous)) return error.PredecessorDigestMismatch;
-                try validateComponent(try directory.realpathAlloc(a, previous_file), bytes);
-                if (!std.mem.eql(u8, previous, plugin.digest)) try adoptPredecessor(a, entry, previous);
-            }
             try entry.object.put("file", .{ .string = relative });
             try entry.object.put("sha256", .{ .string = plugin.digest });
         } else {
@@ -186,17 +170,6 @@ fn updateIndex(a: std.mem.Allocator, current: ?[]const u8, plugins: []const Plug
     try std.json.stringify(parsed.value.value, .{ .whitespace = .indent_2 }, output.writer());
     if (output.items.len > max_index_bytes) return error.PluginIndexTooLarge;
     return output.toOwnedSlice();
-}
-fn adoptPredecessor(a: std.mem.Allocator, entry: *std.json.Value, digest: []const u8) !void {
-    if (entry.object.getPtr("supersedes")) |predecessors| {
-        for (predecessors.array.items) |hash| if (std.mem.eql(u8, hash.string, digest)) return;
-        if (predecessors.array.items.len >= 16) return error.PredecessorLimitReached;
-        try predecessors.array.insert(0, .{ .string = digest });
-    } else {
-        var predecessors = std.ArrayList(std.json.Value).init(a);
-        try predecessors.append(.{ .string = digest });
-        try entry.object.put("supersedes", .{ .array = predecessors });
-    }
 }
 fn installImmutable(directory: std.fs.Dir, plugin: Plugin) !void {
     const a = std.heap.page_allocator;
@@ -229,47 +202,39 @@ test "aggregate selected updates preserve unrelated records and explicit choices
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const source = try std.fmt.allocPrint(a, "{{\"version\":1,\"plugins\":[{{\"id\":\"custom\",\"file\":\"custom/{s}/plugin.wasm\",\"sha256\":\"{s}\",\"default_enabled\":false}},{{\"id\":\"microcrab.variables-injector\",\"file\":\"microcrab.variables-injector/{s}/plugin.wasm\",\"sha256\":\"{s}\",\"default_enabled\":false,\"supersedes\":[\"{s}\"]}}]}}", .{ test_digest, test_digest, test_digest, test_digest, test_digest });
+    const source = try std.fmt.allocPrint(a, "{{\"version\":1,\"plugins\":[{{\"id\":\"custom\",\"file\":\"custom/{s}/plugin.wasm\",\"sha256\":\"{s}\",\"default_enabled\":false}},{{\"id\":\"microcrab.variables-injector\",\"file\":\"microcrab.variables-injector/{s}/plugin.wasm\",\"sha256\":\"{s}\",\"default_enabled\":false}}]}}", .{ test_digest, test_digest, test_digest, test_digest });
     const result = try updateIndex(a, source, &.{
         .{ .id = "microcrab.variables-injector", .path = "", .default_enabled = true, .digest = test_digest },
         .{ .id = "microcrab.mcp-bridge", .path = "", .default_enabled = true, .digest = test_digest },
-    }, null);
+    });
     const parsed = try std.json.parseFromSlice(std.json.Value, a, result, .{});
     const entries = parsed.value.object.get("plugins").?.array.items;
     try std.testing.expectEqual(@as(usize, 3), entries.len);
     try std.testing.expect(!entries[0].object.get("default_enabled").?.bool);
     try std.testing.expect(!entries[1].object.get("default_enabled").?.bool);
-    try std.testing.expectEqualStrings(test_digest, entries[1].object.get("supersedes").?.array.items[0].string);
+    try std.testing.expect(entries[1].object.get("supersedes") == null);
     try std.testing.expect(entries[2].object.get("default_enabled").?.bool);
+    try std.testing.expect(entries[2].object.get("supersedes") == null);
 }
-test "invalid indexes and selected overflow fail before publication" {
+test "invalid indexes, legacy supersedes and selected overflow fail before publication" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    try std.testing.expectError(error.InvalidPluginIndex, updateIndex(a, "[]", &.{}, null));
-    try std.testing.expectError(error.DuplicateField, updateIndex(a, "{\"version\":2,\"version\":1,\"plugins\":[]}", &.{}, null));
-    try std.testing.expectError(error.DuplicateField, updateIndex(a, "{\"version\":1,\"plugins\":[],\"extra\":{\"id\":1,\"\\u0069d\":2}}", &.{}, null));
-    try std.testing.expectError(error.UnsupportedPluginIndex, updateIndex(a, "{\"version\":2,\"plugins\":[]}", &.{}, null));
-    try std.testing.expectError(error.InvalidPluginEntry, updateIndex(a, "{\"version\":1,\"plugins\":[{\"id\":\"bad\"}]}", &.{}, null));
+    try std.testing.expectError(error.InvalidPluginIndex, updateIndex(a, "[]", &.{}));
+    try std.testing.expectError(error.DuplicateField, updateIndex(a, "{\"version\":2,\"version\":1,\"plugins\":[]}", &.{}));
+    try std.testing.expectError(error.DuplicateField, updateIndex(a, "{\"version\":1,\"plugins\":[],\"extra\":{\"id\":1,\"\\u0069d\":2}}", &.{}));
+    try std.testing.expectError(error.UnsupportedPluginIndex, updateIndex(a, "{\"version\":2,\"plugins\":[]}", &.{}));
+    try std.testing.expectError(error.InvalidPluginEntry, updateIndex(a, "{\"version\":1,\"plugins\":[{\"id\":\"bad\"}]}", &.{}));
+    const legacy = try std.fmt.allocPrint(a, "{{\"version\":1,\"plugins\":[{{\"id\":\"microcrab.variables-injector\",\"file\":\"microcrab.variables-injector/{s}/plugin.wasm\",\"sha256\":\"{s}\",\"default_enabled\":false,\"supersedes\":[\"{s}\"]}}]}}", .{ test_digest, test_digest, test_digest });
+    try std.testing.expectError(error.UnsupportedSupersedes, updateIndex(a, legacy, &.{}));
     var selected: [65]Plugin = undefined;
     for (&selected, 0..) |*plugin, n| plugin.* = .{ .id = try std.fmt.allocPrint(a, "plugin-{d}", .{n}), .path = "", .default_enabled = false, .digest = test_digest };
-    try std.testing.expectError(error.InvalidPluginCount, updateIndex(a, null, &selected, null));
-}
-test "predecessors deduplicate and never silently evict" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var entry = std.json.Value{ .object = std.json.ObjectMap.init(a) };
-    try adoptPredecessor(a, &entry, test_digest);
-    try adoptPredecessor(a, &entry, test_digest);
-    try std.testing.expectEqual(@as(usize, 1), entry.object.get("supersedes").?.array.items.len);
-    for (1..16) |n| try adoptPredecessor(a, &entry, try std.fmt.allocPrint(a, "{x:0>64}", .{n}));
-    try std.testing.expectError(error.PredecessorLimitReached, adoptPredecessor(a, &entry, try std.fmt.allocPrint(a, "{x:0>64}", .{@as(u32, 99)})));
+    try std.testing.expectError(error.InvalidPluginCount, updateIndex(a, null, &selected));
 }
 test "Core bytes cannot enter Component installation" {
     try std.testing.expectError(error.ExpectedComponent, validateComponent("unused", &.{ 0, 97, 115, 109, 1, 0, 0, 0 }));
 }
-test "adoption verifies actual packaged bytes and retains their dynamic digest" {
+test "updates replace pointer without emitting supersedes and preserve default_enabled" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -280,16 +245,14 @@ test "adoption verifies actual packaged bytes and retains their dynamic digest" 
     const digest = try digestBytes(a, bytes);
     const plugin = Plugin{ .id = "test.plugin", .path = "", .default_enabled = false, .bytes = bytes, .digest = digest };
     try installImmutable(temporary.dir, plugin);
-    const previous = try updateIndex(a, null, &.{plugin}, null);
+    const previous = try updateIndex(a, null, &.{plugin});
     const selected = Plugin{ .id = plugin.id, .path = "", .default_enabled = true, .digest = test_digest };
-    const updated = try updateIndex(a, previous, &.{selected}, temporary.dir);
+    const updated = try updateIndex(a, previous, &.{selected});
     const parsed = try std.json.parseFromSlice(std.json.Value, a, updated, .{});
     const entry = parsed.value.object.get("plugins").?.array.items[0];
-    try std.testing.expectEqualStrings(digest, entry.object.get("supersedes").?.array.items[0].string);
+    try std.testing.expectEqualStrings(test_digest, entry.object.get("sha256").?.string);
+    try std.testing.expect(entry.object.get("supersedes") == null);
     try std.testing.expect(!entry.object.get("default_enabled").?.bool);
-    const relative = try std.fmt.allocPrint(a, "{s}/{s}/plugin.wasm", .{ plugin.id, digest });
-    try temporary.dir.writeFile(.{ .sub_path = relative, .data = "corrupted" });
-    try std.testing.expectError(error.PredecessorDigestMismatch, updateIndex(a, previous, &.{selected}, temporary.dir));
 }
 test "destination lock rejects a concurrent writer" {
     var temporary = std.testing.tmpDir(.{});
@@ -310,7 +273,7 @@ test "aggregate transaction preflights every destination before changing pointer
     const first = try std.fs.path.join(a, &.{ root, "a" });
     const second = try std.fs.path.join(a, &.{ root, "b" });
     try temporary.dir.writeFile(.{ .sub_path = "component.wasm", .data = &.{ 0, 97, 115, 109, 13, 0, 1, 0 } });
-    const args = &[_][]const u8{ "installer", "--adopt-current", "--plugin", "test.one", source, "false", "--plugin", "test.two", source, "true", "--destination", second, "--destination", first };
+    const args = &[_][]const u8{ "installer", "--plugin", "test.one", source, "false", "--plugin", "test.two", source, "true", "--destination", second, "--destination", first };
     try run(a, args);
     const original = try temporary.dir.readFileAlloc(a, "a/current.json", max_index_bytes);
     try std.testing.expectEqualStrings(original, try temporary.dir.readFileAlloc(a, "b/current.json", max_index_bytes));
@@ -327,6 +290,6 @@ test "aggregate transaction preflights every destination before changing pointer
     try std.testing.expectEqualStrings(updated, try temporary.dir.readFileAlloc(a, "b/current.json", max_index_bytes));
     const parsed = try std.json.parseFromSlice(std.json.Value, a, updated, .{});
     for (parsed.value.object.get("plugins").?.array.items) |entry| {
-        try std.testing.expectEqual(@as(usize, 1), entry.object.get("supersedes").?.array.items.len);
+        try std.testing.expect(entry.object.get("supersedes") == null);
     }
 }
