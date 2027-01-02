@@ -176,7 +176,7 @@ window.microcrab.action("user-action-name", {
   - 字体：`var(--microcrab-font-sans)`, `var(--microcrab-font-mono)`
   - 背景与表面：`var(--microcrab-bg)`, `var(--microcrab-surface)`
   - 边框与阴影：`var(--microcrab-border)`, `var(--microcrab-shadow-modal)`
-  - 文本与状态色：`var(--microcrab-text)`, `var(--microcrab-text-muted)`, `var(--microcrab-ink)`, `var(--microcrab-danger)`
+  - 文本与状态色：`var(--microcrab-text)`, `var(--microcrab-text-muted)`, `var(--microcrab-text-faint)`, `var(--microcrab-text-placeholder)`, `var(--microcrab-ink)`, `var(--microcrab-danger)`
 - **`data-theme` 动态感知**：监听根节点 `html[data-theme]` 的变化，当用户切换主题时样式自动就地切换，无需刷新或重建 Iframe，完整保留当前的滚动位置与用户输入状态。
 
 ### 4.4 受控状态投影 (`view_state` 与 `vars_patch`)

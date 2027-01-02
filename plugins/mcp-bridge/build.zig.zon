@@ -1,6 +1,6 @@
 .{
     .name = "microcrab-mcp-bridge",
-    .version = "0.6.20",
+    .version = "0.6.21",
     .minimum_zig_version = "0.13.0",
     .dependencies = .{
         .shared = .{ .path = "../../shared" },
